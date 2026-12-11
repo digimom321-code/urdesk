@@ -1,0 +1,189 @@
+# ur_config.yaml로 복사하세요. 상대 경로는 URDESK_HOME 또는 프로그램 폴더 기준입니다.
+# 기본 수집은 OA만 사용합니다. 기관 경로는 예시이며 lanes.priority를 비워 두면 비활성화됩니다.
+voice:
+  group_name: Example Library
+  group_id_state: state/zotero_group_id.json
+  queue: state/voice_queue.csv
+  ledger: state/voice_ledger.jsonl
+  report: out/voice/VOICE_ALL.md
+  smoke: out/litfetch/SMOKE.md
+lit:
+  queue: state/lit_queue.csv
+voice_sources:
+  pdf_controls: a[href*='.pdf'], a[href*='/pdf'], button[aria-label*='PDF' i], a.download-pdf, a.article__pdfLink,
+    .c-pdf-download__link
+  pdf_metadata: meta[name='citation_pdf_url' i][content], link[rel~='alternate' i][type='application/pdf' i][href]
+  elsevier_pii: S\d{4}-?\d{3}[\dX]\(?\d{2}\)?-?\d{5}-?[\dX]
+  sciencedirect_article: /science/article/pii/{pii}
+  isca_archive: https://www.isca-archive.org/
+  isca_index: papers_table.txt
+  isca_table: '#paper_table'
+  isca_search: input[type='search']
+  isca_results: '#paper_table tbody a[href]'
+  isca_paper: '{conference}_{year}/{stem}_{conference}.pdf'
+  acl_index: https://aclanthology.org/anthology.bib.gz
+  acl_pdf: '{landing}.pdf'
+  acl_title_threshold: 0.93
+  isca_title_threshold: 0.94
+proxy_matrix: {}
+outlink_bridge:
+  catalogue: https://library.example.invalid/searchTotal/result
+  search_params:
+    st: KWRD
+    si: TOTAL
+  detail_prefix: /eds/detail/
+  detail_selector: a[href*='/eds/detail/']
+  detail_title_threshold: 0.9
+  detail_path_regex: ^/eds/detail/(?P<dbid>[A-Za-z0-9.-]+)_(?P<an>[A-Za-z0-9_.-]+)$
+  detail_procedure: 제목으로 통합검색 → 제목 일치 결과의 상세 링크 → URL 디코딩한 경로에서 첫 밑줄로 dbid와 an 분리 → 두 값이 같은 공식 원문 clink 선택
+  clink: https://library.example.invalid/auth/outlink
+  clink_params:
+    moduleId: eds
+    linkType: clink
+  clink_item_parameters:
+  - dbid
+  - an
+  clink_text: Full Text
+  clink_target_parameter: targetUrl
+  clink_template: https://library.example.invalid/auth/outlink?moduleId=eds&linkType=clink&dbid={dbid}&an={an}&text=Full%20Text&targetUrl={encoded_target_url}
+  clink_encoding: 각 쿼리 값은 UTF-8 퍼센트 인코딩. targetUrl 전체를 한 값으로 한 번 인코딩.
+  proxy_hosts:
+    Elsevier: www-sciencedirect-com.proxy.example.invalid
+    OUP: academic-oup-com.proxy.example.invalid
+    RoyalSociety: royalsocietypublishing-org.proxy.example.invalid
+  sciencedirect_pdf: /science/article/pii/{pii}/pdfft
+  legacy_elsevier_pii: \d{7}[\dX]\d{7}[A-Z\d]
+  oup_lookup: /{journal}/article-lookup/doi/{doi}
+  rs_lookup: /doi/{doi}
+  pdf_metadata: meta[name='citation_pdf_url' i][content], link[rel~='alternate' i][type='application/pdf' i][href]
+  pdf_links: a[href$='.pdf' i], a[href*='.pdf?' i], a[href*='/article-pdf/' i], a[href*='/doi/pdf/' i]
+unsolved_reasons:
+  COMPONENT_MISMATCH: 심사자료·부속자료와 후보 원문의 식별자 불일치
+  PUBLICATION_MISMATCH: 후보의 출판 DOI·게재판·자료 유형이 대상 서지와 다름
+  TITLE_MISMATCH: 후보 PDF의 첫 쪽 제목 대조 실패
+  INVALID_PDF: 수신한 PDF의 구조 또는 페이지 검증 실패
+  ACCESS_DENIED: 해당 논문 원문에서 권한·로그인·접근 제한 확인
+  NOT_FOUND: 해당 논문의 원문 경로에서 HTTP 404 또는 410 확인
+  NO_IDENTIFIER: 서지 식별자·검색할 제목 모두 없음
+  SOURCE_UNAVAILABLE: 검색 서비스 장애·차단·전송 오류로 조회 범위 제한
+  NO_VERIFIED_PDF: 조회 결과에서 검증 가능한 원문 PDF 미확인
+  legacy:
+    component_doi_mismatch: COMPONENT_MISMATCH
+    FAIL_MATCH: TITLE_MISMATCH
+    FAIL_FORMAT: INVALID_PDF
+    FAIL_RENDER: INVALID_PDF
+    permission_required: ACCESS_DENIED
+    outlink_access_denied: ACCESS_DENIED
+    HTTP_403: ACCESS_DENIED
+    HTTP_404: NOT_FOUND
+    HTTP_410: NOT_FOUND
+    HTTP_429: SOURCE_UNAVAILABLE
+    access_challenge: SOURCE_UNAVAILABLE
+    TimeoutError: SOURCE_UNAVAILABLE
+    inline_pdf_bytes_unavailable: SOURCE_UNAVAILABLE
+    article_identifier_unavailable: NO_VERIFIED_PDF
+    no_verified_pdf_response: NO_VERIFIED_PDF
+    no_pdf: NO_VERIFIED_PDF
+staging_dir: out/papers
+dup_scan_roots: []
+lanes:
+  priority: []
+adapters:
+  Springer:
+    prefix:
+    - 10.1007/
+    - 10.1038/
+    - 10.1186/
+    url: https://link-springer-com.proxy.example.invalid/content/pdf/{doi}.pdf
+  TF:
+    prefix:
+    - 10.1080/
+    url: https://www-tandfonline-com.proxy.example.invalid/doi/pdf/{doi}?download=true
+  Wiley:
+    prefix:
+    - 10.1002/
+    - 10.1111/
+    - 10.1155/
+    - 10.1049/
+    url: https://onlinelibrary-wiley-com.proxy.example.invalid/doi/pdfdirect/{doi}?download=true
+  IEEE:
+    prefix:
+    - 10.1109/
+    url: https://ieeexplore-ieee-org.proxy.example.invalid/stampPDF/getPDF.jsp?tp=&arnumber={arnumber}
+publishers_need_human:
+- Elsevier
+- AIP
+- OUP
+- ASHA
+- RoyalSociety
+- SAGE
+- APA
+publisher_prefixes:
+  Elsevier:
+  - 10.1016/
+  - 10.1006/
+  AIP:
+  - 10.1063/
+  - 10.1121/
+  OUP:
+  - 10.1093/
+  ASHA:
+  - 10.1044/
+  RoyalSociety:
+  - 10.1098/
+  SAGE:
+  - 10.1177/
+  APA:
+  - 10.1037/
+openalex: https://api.openalex.org/works/doi:{doi}
+openalex_search: https://api.openalex.org/works
+oa_workers: 4
+oa_resolvers:
+  OpenAlex:
+    url: https://api.openalex.org/works/doi:{doi}
+    interval_seconds: 0.13
+  Unpaywall:
+    url: https://api.unpaywall.org/v2/{doi}
+    params:
+      email: '{email}'
+    email_env: UNPAYWALL_EMAIL
+    interval_seconds: 0.06
+  Semantic Scholar:
+    url: https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}
+    params:
+      fields: openAccessPdf
+    search_url: https://api.semanticscholar.org/graph/v1/paper/search
+    batch_url: https://api.semanticscholar.org/graph/v1/paper/batch
+    interval_seconds: 0.28
+  CORE:
+    url: https://api.core.ac.uk/v3/search/works/
+    params:
+      q: doi:"{doi}"
+      limit: 5
+    interval_seconds: 0.5
+  OpenAIRE:
+    url: https://api.openaire.eu/search/publications
+    params:
+      doi: '{doi}'
+      format: json
+      size: 3
+    interval_seconds: 0.15
+zotero:
+  web: https://api.zotero.org
+  local: http://127.0.0.1:23119/api
+browser:
+  chrome_paths:
+  - '%ProgramFiles%/Google/Chrome/Application/chrome.exe'
+  - '%ProgramFiles(x86)%/Google/Chrome/Application/chrome.exe'
+  - '%LOCALAPPDATA%/Google/Chrome/Application/chrome.exe'
+  cdp:
+  - 9222
+  - 9333
+  user_data_dir: .chrome-cdp
+login:
+  site_key: university_library
+  url: https://library.example.invalid/login
+  id_selector: ''
+  password_selector: ''
+  submit_selector: ''
+  success_text: 로그아웃

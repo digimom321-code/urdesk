@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "urdesk"
+version = "2.0.0"
+description = "Local-first literature retrieval and organization for Windows"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dynamic = ["dependencies"]
+
+[project.scripts]
+urdesk = "ur_cli:main"
+
+[project.gui-scripts]
+urdesk-tray = "tray_app:main"
+
+[tool.setuptools]
+py-modules = ["ur_cli", "ur_mcp_server", "tray_app", "cred_dialog"]
+packages = ["ur", "ur.sites"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.package-data]
+ur = ["store.sql"]

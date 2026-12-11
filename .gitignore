@@ -1,0 +1,30 @@
+# 개인 설정 및 브라우저 데이터
+ur_config.yaml
+sites.yaml
+.env
+.env.*
+.chrome-cdp/
+.chrome-cdp-*/
+.urdesk-profiles/
+profiles/
+
+# 수집 자료 및 원장
+state/
+out/
+*.jsonl
+*.csv
+*.log
+*.pdf
+*.sqlite*
+*.warc*
+*.bak
+*_task*.md
+
+# Python 및 PyInstaller
+.venv*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.spec

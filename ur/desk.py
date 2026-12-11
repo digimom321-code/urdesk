@@ -1,0 +1,111 @@
+"""Dictionary-based commands shared by URDesk and the stdio service."""
+
+import math
+import re
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import hoststate, voice
+from .paths import ROOT, config_path
+
+
+def harvest(options):
+    minutes = options["budget_minutes"]
+    if isinstance(minutes, bool) or not math.isfinite(minutes) or minutes <= 0:
+        raise ValueError("budget_minutes must be a finite positive number")
+    opts = {"dry_run": options.get("dry_run", False), "deadline": time.monotonic() + minutes * 60}
+    if "stop_event" in options:
+        opts["stop_event"] = options["stop_event"]
+    cfg = voice.config(bootstrap=False)
+    name = options["queue"]
+    voice_queue = voice.location(cfg["voice"]["queue"]).resolve()
+    if name == "voice":
+        path = voice_queue
+    elif name == "lit":
+        if not cfg.get("lit", {}).get("queue"):
+            raise ValueError("Set lit.queue in ur_config.yaml or supply an absolute CSV path")
+        path = voice.location(cfg["lit"]["queue"])
+    else:
+        path = Path(name)
+        if not path.is_absolute() or path.suffix.casefold() != ".csv":
+            raise ValueError("queue must be 'lit', 'voice', or an absolute CSV path")
+    path = path.resolve(strict=True)
+    if not path.is_file():
+        raise ValueError(f"Queue is not a file: {path}")
+    if path == voice_queue:
+        return voice.run(dict(opts, collect=True, enumerate=False))
+    return voice.lit(dict(opts, queue=str(path)))
+
+
+def attach_check(options):
+    if options.get("dry_run", True) is not True:
+        raise ValueError("attach_check requires dry_run=true")
+    return voice.attach({"dry_run": True, "offline": True, "check_only": True})
+
+
+def ledger_summary(path, key):
+    path = voice.location(path)
+    last = {}
+    events = 0
+    for event in voice.ledger_events(path):
+        last[event[key]] = event["status"]
+        events += 1
+    return {"path": str(path), "exists": path.is_file(), "events": events,
+            "items": len(last), "counts": dict(sorted(Counter(last.values()).items()))}, last
+
+
+def status(options=None):
+    cfg = voice.config(bootstrap=False)
+    queue = voice.location(cfg["voice"]["queue"])
+    rows = voice.read_queue(queue) if queue.is_file() else []
+    voice_log, last = ledger_summary(cfg["voice"]["ledger"], "itemKey")
+    counts = Counter(last.get(row["itemKey"], "PENDING") for row in rows)
+    lit_log, _ = ledger_summary("state/lit_queue_ledger.jsonl", "itemKey")
+    legacy_lit, _ = ledger_summary("state/ledger.jsonl", "doi")
+    # The writer uses os.replace; a single read sees a complete snapshot without obtaining a write lock.
+    hosts = voice.read_json(hoststate.P, {})
+    now = time.time()
+    active = {host: entry["until"] for host, entry in hosts.items() if entry["until"] > now}
+    flags = Counter(route.get("success") for route in cfg["proxy_matrix"].values())
+    return {"root": str(ROOT), "config": str(config_path()),
+            "voice": {"queue": str(queue), "total": len(rows), "counts": dict(sorted(counts.items())),
+                      "held": sum(counts[k] for k in voice.SUCCESS),
+                      "remaining": sum(n for k, n in counts.items() if k not in voice.TERMINAL)},
+            "ledgers": {"voice": voice_log, "lit_queue": lit_log, "lit_legacy": legacy_lit},
+            "hoststate": {"path": str(hoststate.P), "exists": hoststate.P.is_file(),
+                          "recorded": len(hosts), "active": active},
+            "proxy": {"total": sum(flags.values()), "success": flags[True], "failed": flags[False],
+                      "unverified": flags[None]}}
+
+
+def voice_report(options=None):
+    path = voice.location(voice.config(bootstrap=False)["voice"]["report"])
+    current = path.read_text(encoding="utf-8").split("<!-- VOICE_BEFORE_FGHI -->", 1)[0]
+    tables = {}
+    heading = None
+    for line in current.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+        elif heading and line.startswith("| "):
+            tables.setdefault(heading, []).append([cell.strip() for cell in line.strip("| ").split("|")])
+    counts_table = tables.get("전체 원장 상태", [])
+    if not counts_table or counts_table[0] != ["상태", "시작", "현재"]:
+        raise ValueError(f"Missing final status table in {path}")
+    counts = {row[0]: int(row[2]) for row in counts_table[1:]}
+    total = counts.pop("전체")
+    lanes = {}
+    for name, attempted, secured, duplicate, preprint, retrieved, percent in tables["레인별 검증 결과"][1:]:
+        lanes[name.split(" · ", 1)[0]] = {"attempted": int(attempted), "secured": int(secured),
+            "duplicate": int(duplicate), "preprint": int(preprint), "retrieved": int(retrieved),
+            "success_percent": float(percent.rstrip("%")) if percent != "—" else None}
+    reasons = {code: int(n) for code, _, n in tables["UNSOLVED FINAL 사유"][1:] if code != "합계"}
+    markers = {key: int(n) for key, n in re.findall(r"`(REMAINING|EXIT|UNSOLVED_FINAL)=(\d+)`", current)}
+    if total != sum(counts.values()) or sum(reasons.values()) != markers["UNSOLVED_FINAL"]:
+        raise ValueError(f"Inconsistent report counts in {path}")
+    as_of = next((line.removeprefix("기준 시각 ") for line in current.splitlines() if line.startswith("기준 시각 ")), None)
+    return {"path": str(path), "as_of": as_of, "total": total, "counts": counts,
+            "held": sum(counts.get(k, 0) for k in voice.SUCCESS), "remaining": markers["REMAINING"],
+            "exit": markers["EXIT"], "unsolved_final": markers["UNSOLVED_FINAL"],
+            "retrieved": sum(lane["retrieved"] for lane in lanes.values()), "lanes": lanes,
+            "unsolved_reasons": reasons}
