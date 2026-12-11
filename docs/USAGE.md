@@ -1,6 +1,6 @@
 # URDesk 사용 설명서
 
-처음이라면 [설치](#install) → [첫 실행](#first) → [큐 작성](#queue) → [실행](#resume) 순서로 진행하세요. 설치 후 **대시보드 열기**로 로컬 상태를 먼저 확인할 수 있습니다.
+처음이라면 [설치](#install) → [5분 데모 체험](#demo) → [첫 실행](#first) → [큐 작성](#queue) → [실행](#resume) 순서로 진행하세요.
 
 [화면 읽기](#dashboard) · [사이트 설정](#sites) · [자격 증명](#credentials) · [MCP](#mcp) · [결과 해석](#ledger) · [FAQ](#faq) · [보안](#security) · [이슈 양식](#issue)
 
@@ -51,6 +51,8 @@ python -m pip install -r requirements.txt
 
 이후 명령은 **저장소 최상위 폴더**에서 가상환경을 활성화한 상태를 가정합니다. 스크립트 실행 정책 때문에 활성화가 막히면 각 명령의 `python` 대신 `.\.venv\Scripts\python.exe`를 사용하세요.
 
+가상 문헌으로 화면부터 둘러보려면 여기서 [5분 데모](#demo)로 이동하세요. 데모는 개인 설정과 기관 계정 없이 실행할 수 있습니다.
+
 ### 1.3 설정과 Chrome 확인
 
 ```powershell
@@ -89,6 +91,48 @@ $env:URDESK_HOME = (Get-Location).Path
 위 명령으로 시작하면 개발 모드와 같은 큐를 읽습니다. 환경변수는 현재 PowerShell에서 시작한 프로세스에 적용됩니다. 별도 폴더에 설치한다면 `dist/URDeskTray/` 전체를 옮기고, 실행 파일 옆에 예시 설정을 `ur_config.yaml`로 복사하세요. 개인 설정은 빌드에 포함하지 않습니다.
 
 > 스크린샷 자리 · `SCREENSHOTS/install.png` — 가상환경에서 Python 버전, Chrome 확인과 빈 큐 상태
+
+<a id="demo"></a>
+
+## 5분 데모 체험
+
+### 1분 · 가상 데이터 만들기
+
+설치 1.2까지 마친 뒤 저장소 최상위 폴더에서 실행합니다.
+
+```powershell
+python tools/make_demo_state.py
+python ur_cli.py status --state-dir demo_state
+```
+
+생성기는 저장소의 `demo_state/`에 가상 문헌 80건의 `voice_queue.csv`, 최근 72시간의 `voice_ledger.jsonl`, 가상 사이트 3곳의 `sessions.json`을 만듭니다. 문헌마다 무작위 8자리 키와 `10.9999/demo.001` 같은 가상 DOI를 부여합니다. 다시 실행하면 데모 기록을 새로 만듭니다.
+
+CLI 결과에서 `demo`가 `true`이고 `voice.total`이 80인지 확인합니다. `--state-dir`은 현재 터미널 위치를 기준으로 폴더를 찾습니다. 다른 위치에서 실행할 때는 데모 폴더의 절대 경로를 따옴표로 감싸서 지정하세요. CLI에서는 `status`에만 사용할 수 있습니다.
+
+### 2분 · URDeskTray로 대시보드 열기
+
+```powershell
+python tray_app.py --state-dir demo_state
+```
+
+빌드판을 쓰면 위 명령 대신 `.\dist\URDeskTray\URDeskTray.exe --state-dir .\demo_state`를 실행합니다. 알림 영역에서 아이콘 위에 마우스를 올려 **URDesk · 데모**를 찾고 우클릭한 뒤 **대시보드 열기**를 누릅니다. 데모는 별도 로컬 포트를 자동으로 배정합니다. 진행률 아래에 **데모 · 읽기 전용**이 보이는지 확인하세요.
+
+| 화면에서 찾을 값 | 원장에 들어 있는 가상 기록 |
+|---|---|
+| 보유 56건 | `SECURED` 34건, `SECURED_PREPRINT` 4건, `DUPLICATE` 18건 |
+| 미처리 10건 | `FAILED_TECH` 6건, `FAILED_CONTENT` 4건 |
+| 미해결 12건 | `UNSOLVED` 12건 |
+| 식별자 확인 종료 2건 | `NO_IDENT` 2건 |
+
+진행률은 최종 판정을 마친 **70/80**입니다. [대시보드 전체 화면](SCREENSHOTS/dashboard.png) 아래의 **최근 원장 20건**에서 각 항목의 상태와 `aiohttp`, `curl_cffi`, `cdp`, `viewer_capture` 점검 계층을 확인하세요.
+
+### 2분 · 세션 확인과 종료
+
+**계정 관리 열기**를 누릅니다. 가상 대학 도서관은 `● 로그인됨`, 학술 DB는 `○ 미로그인`, 공개 아카이브는 `? 미확인`으로 표시됩니다. 데모는 가상 세션 정보만 읽습니다. 실제 자격 증명 조회, 사이트 변경, 로그인 갱신과 수집은 비활성화됩니다.
+
+![가상 사이트 세 곳의 세션 상태와 읽기 전용 계정 관리 창](SCREENSHOTS/cred_dialog.png)
+
+데모 트레이에서 **종료**를 누릅니다. 다른 터미널에서는 `python tray_app.py --state-dir demo_state --quit`으로 해당 데모만 종료할 수 있습니다. 일반 모드는 [설정과 Chrome 확인](#install) 후 `python tray_app.py`로 시작합니다. 데모 실행 로그와 잠금 파일은 `demo_state/` 안에 저장하며 이 폴더는 Git에서 제외합니다.
 
 <a id="first"></a>
 
@@ -196,7 +240,7 @@ CLI에서는 **Ctrl+C**를 한 번 누르고 보고서 작성을 기다립니다
 
 ## 5. 대시보드
 
-트레이의 **대시보드 열기**를 선택하거나 같은 PC에서 [http://127.0.0.1:8787](http://127.0.0.1:8787)을 엽니다. **새로고침**을 누르면 최신 기록을 다시 읽습니다.
+일반 모드에서는 트레이의 **대시보드 열기**를 선택하거나 같은 PC에서 [http://127.0.0.1:8787](http://127.0.0.1:8787)을 엽니다. [데모 모드](#demo)에서는 해당 트레이의 **대시보드 열기**로 접속합니다. **새로고침**을 누르면 최신 기록을 다시 읽습니다.
 
 | 영역 | 읽는 법 |
 |---|---|
@@ -206,9 +250,9 @@ CLI에서는 **Ctrl+C**를 한 번 누르고 보고서 작성을 기다립니다
 | 사이트 세션 | 사이트별 마지막 점검 결과와 시각입니다. 현재 상태를 확인하려면 계정 관리에서 **세션 갱신**을 누릅니다. |
 | 최근 원장 20건 | 기본 원장의 최근 이벤트를 최신순으로 보여 줍니다. 같은 키가 여러 번 보일 수 있고 `ladder`가 없으면 `—`로 표시합니다. |
 
-예시에서는 6건 중 4건을 판정했고 그중 3건을 보유했습니다. 나머지 판정 1건은 `NEED_HUMAN`입니다. 별도 문헌 큐는 CLI `status`의 `ledgers.lit_queue`에서 확인합니다.
+아래 예시에서는 80건 중 70건을 판정했고 그중 56건을 보유했습니다. 일반 모드의 별도 문헌 큐는 CLI `status`의 `ledgers.lit_queue`에서 확인합니다.
 
-![가상 문헌 6건과 사이트 세션을 표시한 대시보드](SCREENSHOTS/dashboard.png)
+![가상 문헌 80건과 사이트 세션 3개, 최근 원장 20건이 표시된 대시보드](SCREENSHOTS/dashboard.png)
 
 <a id="sites"></a>
 
@@ -382,6 +426,7 @@ Antigravity CLI를 종료하고 새 세션을 엽니다. “urdesk의 status 도
 | `NEED_HUMAN` | 자동으로 확보할 경로가 확인되지 않았습니다. 이용 권한과 제공 경로를 확인합니다. |
 | `UNSOLVED` | 추가 복구 후에도 검증한 원문이 없습니다. `reason_code`나 최종 보고서의 사유를 봅니다. |
 | `FAILED_TECH` | 기술적 실패를 기록한 중간 상태입니다. 재실행 때 재시도 대상으로 읽을 수 있습니다. |
+| `FAILED_CONTENT` | 응답에서 기대한 콘텐츠를 확인하지 못했습니다. 데모 집계에서는 미처리에 포함됩니다. |
 | `FAILED_FINAL` | 재시도 후에도 확보하지 못한 최종 상태입니다. `failure`와 `source`를 확인합니다. |
 | `FAIL_HTTP_*`, `FAIL_HTML`, `FAIL_FORMAT`, `FAIL_RENDER`, `FAIL_MATCH` | 상세 실패 사유입니다. HTTP 응답, 로그인 HTML, 잘못된 PDF 형식, 렌더링 방식, 서지 불일치를 구분합니다. |
 

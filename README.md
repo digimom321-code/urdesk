@@ -6,11 +6,22 @@ CSV에 DOI와 제목을 담으면 공개 원문을 먼저 찾고, 검증한 PDF�
 
 ## 화면
 
-| 트레이 메뉴 | 수집 대시보드 |
+| 트레이 메뉴 | 데모 계정 관리 |
 |:---:|:---:|
-| <img src="docs/SCREENSHOTS/tray.png" alt="상태 보기, 계정 관리, 큐 실행과 중지 메뉴" width="202"> | <img src="docs/SCREENSHOTS/dashboard.png" alt="예시 문헌 6건의 진행률, 원장 상태와 사이트 세션" width="400"> |
+| <img src="docs/SCREENSHOTS/tray.png" alt="상태 보기, 계정 관리, 큐 실행과 중지 메뉴" width="202"> | <img src="docs/SCREENSHOTS/cred_dialog.png" alt="가상 사이트 세 곳의 로그인됨, 미로그인, 미확인 상태" width="610"> |
 
-로컬 실행 화면입니다. 대시보드의 문헌과 세션은 가상 데이터입니다.
+<details>
+<summary>수집 대시보드 전체 화면 보기 · 가상 문헌 80건, 상태 7종, 최근 원장 20건</summary>
+
+![문헌 80건의 진행률, 원장 상태별 건수, 사이트 세션과 최근 20건](docs/SCREENSHOTS/dashboard.png)
+
+</details>
+
+## Demo mode
+
+1. 설치 후 가상환경에서 `python tools/make_demo_state.py`로 가상 문헌 80건과 사이트 3개를 만듭니다.
+2. `python tray_app.py --state-dir demo_state`로 읽기 전용 데모를 엽니다.
+3. 트레이의 **URDesk · 데모**에서 **대시보드 열기**와 **계정 관리 열기**를 선택하세요. [5분 데모 체험](docs/USAGE.md#demo)
 
 ## 핵심 기능
 

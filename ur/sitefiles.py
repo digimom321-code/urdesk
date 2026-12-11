@@ -78,8 +78,8 @@ def validate(key, entry):
 
 
 @contextmanager
-def locked(name, timeout=15):
-    directory = STATE / "urdesk-locks"
+def locked(name, timeout=15, *, state_dir=None):
+    directory = (state_dir if state_dir is not None else STATE) / "urdesk-locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / (name + ".lock")).open("a+b") as f:
         deadline = time.monotonic() + timeout

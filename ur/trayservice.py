@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import desk, sitefiles as files
 
 
-def render(queue_state):
-    summary = desk.status()
+def render(queue_state, state_dir=None):
+    summary = desk.status({"state_dir": state_dir})
     v = summary["voice"]
     total, remaining = v["total"], v["remaining"]
     events = deque(maxlen=20)
@@ -24,7 +24,12 @@ def render(queue_state):
                                    row.get("itemKey", "—"), row.get("status", "—"), row.get("ladder", "—")))
                 except ValueError:
                     continue
-    cache = files.sessions()
+    if state_dir is not None:
+        cache = registry = summary["sessions"]
+        queue_state = "데모 · 읽기 전용"
+    else:
+        cache = files.sessions()
+        registry = files.sites()
 
     def table(headers, rows):
         head = "".join(f"<th>{escape(t)}</th>" for t in headers)
@@ -33,7 +38,7 @@ def render(queue_state):
 
     statuses = {"LOGGED_IN":"● 로그인됨","LOGIN_NEEDED":"○ 미로그인","UNKNOWN":"? 미확인"}
     sites = [(s["display_name"], statuses.get(cache.get(k,{}).get("status"), "? 미확인"),
-              cache.get(k,{}).get("checked_at","—")) for k,s in files.sites().items()]
+              cache.get(k,{}).get("checked_at","—")) for k,s in registry.items()]
     cards = "".join(f"<div><span>{t}</span><strong>{n:,}</strong></div>" for t,n in
                     (("전체",total),("보유",v["held"]),("미처리",remaining),("미해결",v["counts"].get("UNSOLVED",0))))
     return f"""<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -51,17 +56,18 @@ progress{{width:100%;accent-color:#19769f}}table{{width:100%;border-collapse:col
 <section><h2>최근 원장 20건</h2>{table(("시각","항목 키","상태","점검 계층"),reversed(events))}</section></html>"""
 
 
-def serve(queue_state):
+def serve(queue_state, state_dir=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.headers.get("Host") not in ("127.0.0.1:8787", "localhost:8787"):
+            port = self.server.server_port
+            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 self.send_error(403)
                 return
             if self.path != "/":
                 self.send_error(404)
                 return
             try:
-                data = render(queue_state()).encode("utf-8")
+                data = render(queue_state(), state_dir).encode("utf-8")
             except (ValueError, OSError, KeyError):
                 self.send_error(503, "Ledger temporarily unavailable")
                 return
@@ -76,7 +82,8 @@ def serve(queue_state):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)
+    # A demo can run alongside the normal tray without opening its dashboard.
+    server = ThreadingHTTPServer(("127.0.0.1", 0 if state_dir is not None else 8787), Handler)
     thread = threading.Thread(target=server.serve_forever, name="urdesk-dashboard", daemon=True)
     thread.start()
     return server

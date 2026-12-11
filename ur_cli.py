@@ -9,6 +9,8 @@ from ur import desk, voice
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="URDesk")
+    demo_help = "가상 큐·원장·세션 폴더를 읽기 전용으로 열기 (status 전용)"
+    parser.add_argument("--state-dir", default=argparse.SUPPRESS, help=demo_help)
     commands = parser.add_subparsers(dest="command", required=True)
     creds = commands.add_parser("cred", help="Windows 자격 증명 관리자").add_subparsers(dest="action", required=True)
     for verb in ("add", "del"):
@@ -41,11 +43,14 @@ def main(argv=None):
     command.add_argument("--queue", required=True, help="voice, lit, or an absolute literature CSV path")
     command.add_argument("--budget-minutes", type=float, required=True)
     command.add_argument("--dry-run", action="store_true")
-    commands.add_parser("status", help="Read the ledgers, host cooldowns, and proxy flags")
+    status = commands.add_parser("status", help="Read the ledgers, host cooldowns, and proxy flags")
+    status.add_argument("--state-dir", default=argparse.SUPPRESS, help=demo_help)
     commands.add_parser("voice-report", aliases=["voice_report"], help="Read the final voice report")
     commands.add_parser("attach-check", aliases=["attach_check"], help="Check staged attachment mappings offline")
     options = vars(parser.parse_args(argv))
     action = options.pop("command")
+    if "state_dir" in options and action != "status":
+        parser.error("--state-dir 데모에서는 status만 사용할 수 있습니다.")
     if action in ("cred", "site"):
         try:
             from ur import credstore

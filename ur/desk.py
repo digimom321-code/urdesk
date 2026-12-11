@@ -55,12 +55,46 @@ def ledger_summary(path, key):
             "items": len(last), "counts": dict(sorted(Counter(last.values()).items()))}, last
 
 
-def status(options=None):
-    cfg = voice.config(bootstrap=False)
-    queue = voice.location(cfg["voice"]["queue"])
+def voice_summary(queue, ledger):
     rows = voice.read_queue(queue) if queue.is_file() else []
-    voice_log, last = ledger_summary(cfg["voice"]["ledger"], "itemKey")
+    voice_log, last = ledger_summary(ledger, "itemKey")
     counts = Counter(last.get(row["itemKey"], "PENDING") for row in rows)
+    summary = {"queue": str(queue), "total": len(rows), "counts": dict(sorted(counts.items())),
+               "held": sum(counts[k] for k in voice.SUCCESS),
+               "remaining": sum(n for k, n in counts.items() if k not in voice.TERMINAL)}
+    return summary, voice_log
+
+
+def demo_sessions(directory):
+    directory = Path(directory).expanduser().resolve()
+    if (directory / ".publishing").exists():
+        raise ValueError("데모 생성이 끝난 후 다시 열어 주세요.")
+    sessions = voice.read_json(directory / "sessions.json", None)
+    if not sessions or not isinstance(sessions, dict) or not all(
+        isinstance(site, dict) and isinstance(site.get("display_name"), str)
+        and site.get("status") in ("LOGGED_IN", "LOGIN_NEEDED", "UNKNOWN")
+        for site in sessions.values()
+    ):
+        raise ValueError("데모 사이트 정보가 없습니다. python tools/make_demo_state.py를 실행하세요.")
+    return sessions
+
+
+def status(options=None):
+    state_dir = (options or {}).get("state_dir")
+    if state_dir is not None:
+        # A demo snapshot is self-contained, including its site display names.
+        directory = Path(state_dir).expanduser().resolve()
+        queue = directory / "voice_queue.csv"
+        ledger = directory / "voice_ledger.jsonl"
+        if not queue.is_file() or not ledger.is_file():
+            raise ValueError("데모 큐와 원장이 없습니다. python tools/make_demo_state.py를 실행하세요.")
+        sessions = demo_sessions(directory)
+        summary, voice_log = voice_summary(queue, ledger)
+        return {"root": str(directory), "demo": True, "voice": summary,
+                "ledgers": {"voice": voice_log}, "sessions": sessions}
+
+    cfg = voice.config(bootstrap=False)
+    summary, voice_log = voice_summary(voice.location(cfg["voice"]["queue"]), cfg["voice"]["ledger"])
     lit_log, _ = ledger_summary("state/lit_queue_ledger.jsonl", "itemKey")
     legacy_lit, _ = ledger_summary("state/ledger.jsonl", "doi")
     # The writer uses os.replace; a single read sees a complete snapshot without obtaining a write lock.
@@ -69,9 +103,7 @@ def status(options=None):
     active = {host: entry["until"] for host, entry in hosts.items() if entry["until"] > now}
     flags = Counter(route.get("success") for route in cfg["proxy_matrix"].values())
     return {"root": str(ROOT), "config": str(config_path()),
-            "voice": {"queue": str(queue), "total": len(rows), "counts": dict(sorted(counts.items())),
-                      "held": sum(counts[k] for k in voice.SUCCESS),
-                      "remaining": sum(n for k, n in counts.items() if k not in voice.TERMINAL)},
+            "voice": summary,
             "ledgers": {"voice": voice_log, "lit_queue": lit_log, "lit_legacy": legacy_lit},
             "hoststate": {"path": str(hoststate.P), "exists": hoststate.P.is_file(),
                           "recorded": len(hosts), "active": active},

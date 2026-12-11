@@ -10,6 +10,7 @@ profiles/
 
 # 수집 자료 및 원장
 state/
+demo_state/
 out/
 *.jsonl
 *.csv

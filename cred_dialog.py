@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ur import credstore, sitefiles as files
+from ur import credstore, desk, sitefiles as files
 
 STATUS = {"LOGGED_IN": "● 로그인됨", "LOGIN_NEEDED": "○ 미로그인", "UNKNOWN": "? 미확인"}
 
@@ -132,8 +132,9 @@ class SiteEditor(QDialog):
 
 
 class AccountDialog(QDialog):
-    def __init__(self, refresh_session):
+    def __init__(self, refresh_session, state_dir=None):
         super().__init__()
+        self.state_dir = state_dir
         self.refresh_session = refresh_session
         self.setWindowTitle("URDesk · 계정 관리")
         self.resize(730, 370)
@@ -152,11 +153,16 @@ class AccountDialog(QDialog):
         for title, fn in (("+ 사이트 추가",lambda: self.edit(False)), ("선택 편집",lambda: self.edit(True)),
                           ("삭제",self.remove), ("세션 갱신",self.refresh)):
             button = QPushButton(title)
-            button.clicked.connect(fn)
+            if state_dir is None:
+                button.clicked.connect(fn)
+            else:
+                button.setEnabled(False)
             bar.addWidget(button)
         bar.addStretch()
         layout.addLayout(bar)
         self.notice = QLabel("세션 상태는 마지막 점검 결과입니다.")
+        if state_dir is not None:
+            self.notice.setText("데모 · 가상 사이트의 세션 상태만 표시합니다. 계정 변경과 세션 갱신은 꺼져 있습니다.")
         layout.addWidget(self.notice)
         self.reload()
 
@@ -166,7 +172,11 @@ class AccountDialog(QDialog):
 
     def reload(self, select=None):
         select = select or self.selected()
-        sites, cache, vault = files.sites(), files.sessions(), credstore.accounts()
+        if self.state_dir is not None:
+            sites = cache = desk.demo_sessions(self.state_dir)
+            vault = {}
+        else:
+            sites, cache, vault = files.sites(), files.sessions(), credstore.accounts()
         self.table.setRowCount(len(sites))
         for i,(key, site) in enumerate(sorted(sites.items())):
             status = STATUS.get(cache.get(key, {}).get("status"), "? 미확인")
