@@ -11,7 +11,8 @@ from . import voice as v
 from .voice_recovery import NAMES, now, print_verdict
 
 
-FINAL = {"SECURED", "DUPLICATE", "UNSOLVED"}
+ACQUIRED = v.SECURED_STATES | {"DUPLICATE"}
+FINAL = ACQUIRED | {"UNSOLVED"}
 DESCRIPTIONS = {
     "A":"브라우저 원문과 도서관 통합검색", "B":"열람 가능한 전문 인쇄",
     "C":"DOI·제목 기반 OA 리졸버", "D":"ISCA·ACL 학회 아카이브",
@@ -45,8 +46,9 @@ def row_text(*cells):
 
 def distribution(lines,counts,total):
     lines.extend(["","| 최종 상태 | 항목 수 |","|---|---:|"])
-    for status in ("SECURED","DUPLICATE","UNSOLVED"):
-        lines.append(row_text(status,counts[status]))
+    for status in ("SECURED","SECUREDKNOWN","DUPLICATE","UNSOLVED"):
+        if status != "SECUREDKNOWN" or counts[status]:
+            lines.append(row_text(status,counts[status]))
     lines.append(row_text("REMAINING",total-sum(counts[k] for k in FINAL)))
     lines.append(row_text("전체",total))
 
@@ -59,7 +61,7 @@ def validate_acquired(rows, history, *, color_profile_warnings=None):
     confirmed = {}
     for row in rows:
         e = history[row["itemKey"]]
-        if e["status"] not in {"PASS_MATCH","SAVE_AS_DUP","HAVE_FILE","SECURED","DUPLICATE","SECURED_PREPRINT"}:
+        if e["status"] not in v.SUCCESS:
             continue
         p = Path(e["path"])
         if not p.is_file():
@@ -124,7 +126,7 @@ def finalize(sweep):
     incomplete = []
     for row in sweep.targets:
         key = row["itemKey"]
-        if sweep.history[key]["status"] in {"SECURED","DUPLICATE"}:
+        if sweep.history[key]["status"] in ACQUIRED:
             old=sweep.history[key]
             if not old.get("audited"):
                 commit(sweep,dict(old,ts=now(),**audit_fields(sweep,row)))
@@ -156,7 +158,7 @@ def write_reports(sweep,counts,remaining):
         historical = prior.split(marker,1)[1].split("\n## ",1)[0].strip()
     elif "## 기관 프록시 재수집" in prior:
         historical = prior.split("## 기관 프록시 재수집",1)[1].split("### 기존 프록시 HTML 응답",1)[0].strip()
-    acquired = [sweep.history[r["itemKey"]] for r in sweep.rows if sweep.history[r["itemKey"]]["status"] in ("SECURED","DUPLICATE")]
+    acquired = [sweep.history[r["itemKey"]] for r in sweep.rows if sweep.history[r["itemKey"]]["status"] in ACQUIRED]
     recovered = [e for e in acquired if e.get("recovery")]
     kept = Counter(e["status"] for e in recovered)
     captures = sum(e.get("acquisition")=="CAPTURE_PRINT" for e in recovered)
@@ -185,7 +187,7 @@ def write_reports(sweep,counts,remaining):
             prints[journal]["trials"]+=1
             prints[journal]["pilot"]+=int(bool(b.get("journal_pilot")))
             prints[journal]["rejected"]+=int(b.get("result")=="rejected_print_preview")
-        if e.get("acquisition")=="CAPTURE_PRINT" and e["status"] in ("SECURED","DUPLICATE"):
+        if e.get("acquisition")=="CAPTURE_PRINT" and e["status"] in ACQUIRED:
             prints[journal]["valid"]+=1
         if e.get("alternate_capture"):
             prints[journal]["replaced"]+=1
@@ -195,14 +197,14 @@ def write_reports(sweep,counts,remaining):
             lanes[e["lane"]]["print"]+=1
     lines = ["# URDesk 원문 확보 최종 보고서","",
              f"- 처리 기간 {started.isoformat(timespec='seconds')} ~ {finished.isoformat(timespec='seconds')} · 경과 {elapsed/60:.1f}분",
-             f"- 이번 회차 {len(sweep.targets)}건 · SECURED {kept['SECURED']}건 · DUPLICATE {kept['DUPLICATE']}건",
+             f"- 이번 회차 {len(sweep.targets)}건 · 확보 {sum(kept[s] for s in v.SECURED_STATES)}건 · DUPLICATE {kept['DUPLICATE']}건",
              f"- 검증된 전문 인쇄 {captures+replaced}건 중 {replaced}건은 원본 PDF를 추가 확보했습니다. 최종 CAPTURE_PRINT {captures}건은 확보 건수에 포함됩니다.",
              f"- 원문 보유 항목 {len(acquired)}건 · 서로 다른 SHA-256 {unique}개",
              "- 보유 파일의 SHA-256, PDF 열림, 첫 페이지 서지 일치를 재검증했습니다."]
     distribution(lines,counts,len(sweep.rows))
     lines+=["","## 직전 상태에서의 변화","","| 직전 상태 | SECURED | DUPLICATE | UNSOLVED | 잔여 |","|---|---:|---:|---:|---:|"]
     for category,bucket in sorted(origin.items()):
-        lines.append(row_text(category,bucket["SECURED"],bucket["DUPLICATE"],bucket["UNSOLVED"],sum(bucket.values())-sum(bucket[k] for k in FINAL)))
+        lines.append(row_text(category,sum(bucket[s] for s in v.SECURED_STATES),bucket["DUPLICATE"],bucket["UNSOLVED"],sum(bucket.values())-sum(bucket[k] for k in FINAL)))
     lines+=["","## 레인별 기여","","최종 인계 파일을 제공한 경로에 각 항목을 한 번 배정했습니다. 도서관 통합검색은 A에 포함됩니다. E에는 기존 DOI로 확보하지 못한 건의 제목·저자 기반 공개 버전 검색도 포함됩니다.",
             "","| 레인 | 경로 | 실제 시도 항목 | SECURED | DUPLICATE | 그중 CAPTURE_PRINT |","|---|---|---:|---:|---:|---:|"]
     for lane,description in DESCRIPTIONS.items():
@@ -393,7 +395,7 @@ def write_bridge_reports(cfg, cohort, results, *, as_of=None, domain_checks=None
         raise ValueError(f"ledger에 최종 상태가 없는 서지 {len(keys-history.keys())}건")
     validate_acquired(rows, history)
     counts = Counter(entry["status"] for entry in history.values())
-    acquired = [history[row["itemKey"]] for row in rows if history[row["itemKey"]]["status"] in {"SECURED","DUPLICATE"}]
+    acquired = [history[row["itemKey"]] for row in rows if history[row["itemKey"]]["status"] in ACQUIRED]
     captures = sum(entry.get("acquisition") == "CAPTURE_PRINT" for entry in acquired)
     remaining = len(rows) - sum(counts[k] for k in FINAL)
     if as_of is None:
@@ -416,7 +418,7 @@ def write_bridge_reports(cfg, cohort, results, *, as_of=None, domain_checks=None
         outcome = result.get("outcome", "pending")
         if outcome not in BRIDGE_OUTCOMES:
             raise ValueError(f"알 수 없는 outlink 결과 {key} {outcome}")
-        secured = entry["status"] in {"SECURED", "DUPLICATE"}
+        secured = entry["status"] in ACQUIRED
         verified = secured and entry.get("source") == "outlink_bridge"
         if outcome == "verified" and not verified:
             raise ValueError(f"실물과 ledger에 대응하지 않는 회수 기록 {key}")
@@ -454,7 +456,7 @@ def write_bridge_reports(cfg, cohort, results, *, as_of=None, domain_checks=None
     bridge_remaining = totals["pending"]
     wave_notes = [
         f"- Outlink 브릿지 대상 {len(cohort)}건 · 논문별 요청 {totals['attempted']}건 · 검증 회수 {totals['verified']}건 "
-        f"(SECURED {totals['SECURED']}, DUPLICATE {totals['DUPLICATE']})",
+        f"(확보 {sum(totals[s] for s in v.SECURED_STATES)}, DUPLICATE {totals['DUPLICATE']})",
         f"- 서지별 공식 EDS 원문 링크 사용 {totals['eds_used']}건 · 이 중 검증 회수 {totals['verified_with_eds']}건 "
         f"· EDS 사용 기록 없이 검증 회수 {totals['verified_without_eds']}건",
         f"- 브릿지 결과 미확정 {bridge_remaining}건 · 대상 중 원문 미확보 {totals['unsecured']}건",

@@ -108,7 +108,7 @@ async def collect(cfg, state, rows, latest, cache, meta,ready_groups):
         return
     vault = v.VaultIndex(cfg)
     by_hash = {r["sha256"]: r["path"] for r in latest.values()
-               if r.get("status") in {"SECURED", "DUPLICATE"} and r.get("sha256") and r.get("path")}
+               if r.get("status") in v.SECURED_STATES | {"DUPLICATE"} and r.get("sha256") and r.get("path")}
     stage = v.location(cfg["staging_dir"])
     stage.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as pw, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:

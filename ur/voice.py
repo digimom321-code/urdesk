@@ -493,7 +493,10 @@ def classify_download(response, row, cfg, vault):
     return entry
 
 
-SUCCESS = {"PASS_MATCH", "SAVE_AS_DUP", "HAVE_FILE", "SECURED", "DUPLICATE", "SECURED_PREPRINT"}
+SECURED_STATES = {"SECURED", "SECUREDKNOWN"}
+ATTACHABLE = SECURED_STATES | {"PASS_MATCH"}
+HELD_STATES = SECURED_STATES | {"DUPLICATE", "SECURED_PREPRINT"}
+SUCCESS = HELD_STATES | {"PASS_MATCH", "SAVE_AS_DUP", "HAVE_FILE"}
 TERMINAL = SUCCESS | {"NEED_HUMAN", "NO_IDENT", "FAILED_FINAL", "UNSOLVED"}
 
 
@@ -579,8 +582,8 @@ def oa_lane(pending, history, cfg, cache, vault, deadline=None, stop=None):
 def current_status(row, history, stage):
     entry = history.get(row["itemKey"])
     if entry and entry["status"] in (TERMINAL | {"no_ident"}):
-        if entry["status"] in ("PASS_MATCH", "SAVE_AS_DUP", "SECURED", "DUPLICATE", "SECURED_PREPRINT"):
-            file = Path(entry["path"])
+        if entry["status"] in SUCCESS - {"HAVE_FILE"}:
+            file = location(entry["path"])
             if not file.is_file() or digest(file) != entry["sha256"]:
                 return None
         return "NO_IDENT" if entry["status"] == "no_ident" else entry["status"]
@@ -599,7 +602,7 @@ def collection_report(report, rows, statuses, history, elapsed, reason):
              f"- 소요시간 {elapsed / 60:.1f}분", f"- 종료 사유 {reason}",
              "", "| 상태 | 건수 |", "|---|---:|"]
     states = ("PASS_MATCH", "SAVE_AS_DUP", "HAVE_FILE", "NO_IDENT", "NEED_HUMAN", "FAILED_FINAL")
-    for status in (*states, *(s for s in ("SECURED","DUPLICATE","SECURED_PREPRINT","UNSOLVED") if counts[s])):
+    for status in (*states, *(s for s in ("SECURED","SECUREDKNOWN","DUPLICATE","SECURED_PREPRINT","UNSOLVED") if counts[s])):
         lines.append(f"| {status} | {counts[status]} |")
     lines.extend([f"| REMAINING | {remaining} |", "",
                   "| Zotero 키 | 상태 | 출처 | 실물 |", "|---|---|---|---|"])
@@ -755,7 +758,7 @@ def run(options):
         rows = read_queue(cfg["voice"]["queue"])
         records = ledger_rows(cfg["voice"]["ledger"])
         counts = Counter(records.get(row["itemKey"], {}).get("status", "PENDING") for row in rows)
-        remaining = len(rows) - sum(counts[s] for s in ("SECURED", "DUPLICATE", "SECURED_PREPRINT", "UNSOLVED"))
+        remaining = len(rows) - sum(counts[s] for s in HELD_STATES | {"UNSOLVED"})
         return result(cfg["voice"]["report"], remaining, code, counts=counts)
     if options["dry_run"] and options["enumerate"]:
         return enumerate_voice(cfg, options)
@@ -764,7 +767,7 @@ def run(options):
             rows=read_queue(cfg["voice"]["queue"])
             history=ledger_rows(cfg["voice"]["ledger"])
             statuses=Counter(current_status(row,history,location(cfg["staging_dir"])) for row in rows)
-            if rows and set(statuses)<={"SECURED","DUPLICATE","SECURED_PREPRINT","UNSOLVED"}:
+            if rows and set(statuses) <= HELD_STATES | {"UNSOLVED"}:
                 return result(cfg["voice"]["report"],0,0,counts=statuses)
         return enumerate_voice(cfg, options) if options["enumerate"] else collect(cfg, options)
 
@@ -780,13 +783,13 @@ def attach(options):
     cfg = config(bootstrap=not check_only)
     voice = cfg["voice"]
     records = ledger_rows(voice["ledger"])
-    candidates = [entry for entry in records.values() if entry["status"] in ("PASS_MATCH","SECURED")]
+    candidates = [entry for entry in records.values() if entry["status"] in ATTACHABLE]
     report = "out/voice/ATTACH_DRY_RUN.md"
     lines = ["# Linked-file 첨부 오프라인 검토", "", "| Zotero 키 | 판정 | staging 경로 |", "|---|---|---|"]
     failed = 0
     invalid = []
     for entry in candidates:
-        path = Path(entry["path"])
+        path = location(entry["path"])
         valid = path.is_file() and digest(path) == entry["sha256"]
         failed += not valid
         if not valid:

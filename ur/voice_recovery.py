@@ -31,7 +31,7 @@ ISCA = "https://www.isca-archive.org/"
 ISCA_JOURNAL = re.compile(r"interspeech|icslp|speech\s*prosody|eurospeech|european conference on speech", re.I)
 CONFERENCE = re.compile(r"conference|workshop|symposium|conference proceedings|학술대회", re.I)
 LIMIT = 100 * 1024 * 1024
-VALID = {"PASS_MATCH", "SAVE_AS_DUP", "SECURED", "DUPLICATE", "SECURED_PREPRINT"}
+VALID = v.HELD_STATES | {"PASS_MATCH", "SAVE_AS_DUP"}
 
 
 def now():
@@ -668,7 +668,7 @@ async def main_async(phase):
         async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
             sweep=Sweep(cfg,Client(session,cfg["oa_workers"]),email)
             try:
-                if phase=="all" and all(sweep.history[r["itemKey"]]["status"] in {"SECURED","DUPLICATE","SECURED_PREPRINT","UNSOLVED"} for r in sweep.rows):
+                if phase=="all" and all(sweep.history[r["itemKey"]]["status"] in v.HELD_STATES | {"UNSOLVED"} for r in sweep.rows):
                     from . import voice_recovery_report
                     return voice_recovery_report.finalize(sweep)
                 if not email and phase in ("public","supplement","finish","all"):

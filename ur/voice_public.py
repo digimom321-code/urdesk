@@ -24,7 +24,7 @@ from .voice_recovery import LIMIT, now, public
 
 WAVE = "public_FGHI_v1"
 LANES = "FGHI"
-HELD = {"SECURED", "DUPLICATE", "SECURED_PREPRINT"}
+HELD = v.HELD_STATES
 ARCHIVE = "https://scholar.archive.org"
 
 

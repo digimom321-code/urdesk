@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from ur import desk, voice
+from ur import desk, resync, voice
 
 
 def main(argv=None):
@@ -47,6 +47,9 @@ def main(argv=None):
     status.add_argument("--state-dir", default=argparse.SUPPRESS, help=demo_help)
     commands.add_parser("voice-report", aliases=["voice_report"], help="Read the final voice report")
     commands.add_parser("attach-check", aliases=["attach_check"], help="Check staged attachment mappings offline")
+    command = commands.add_parser("resync", help="Relink missing ledger files by SHA-256")
+    command.add_argument("--ledger", required=True)
+    command.add_argument("--dry-run", action="store_true", help="Preview matches without updating the ledger")
     options = vars(parser.parse_args(argv))
     action = options.pop("command")
     if "state_dir" in options and action != "status":
@@ -68,7 +71,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False))
         return 2 if isinstance(result, dict) and result.get("status") in ("LOGIN_NEEDED", "DENIED", "UNKNOWN", "RATE_LIMIT") else 0
     shared = {"harvest": desk.harvest, "status": desk.status, "voice-report": desk.voice_report,
-              "attach-check": desk.attach_check}
+              "attach-check": desk.attach_check, "resync": resync.run}
     if action.replace("_", "-") in shared:
         try:
             result = shared[action.replace("_", "-")](options)

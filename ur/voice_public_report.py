@@ -86,8 +86,9 @@ def report(cfg):
         "", f"`REMAINING={len(pending)}` · `EXIT={exit_code}` · `UNSOLVED_FINAL={len(unresolved)}`",
         "", "REMAINING은 추가 탐색이나 최종 판정이 남은 서지 수다. UNSOLVED FINAL은 이번 탐색을 마친 뒤에도 검증 파일이 없는 서지 수다.",
         "", "## 전체 원장 상태", "", "| 상태 | 시작 | 현재 |", "|---|---:|---:|"]
-    for s in ("SECURED","SECURED_PREPRINT","DUPLICATE","UNSOLVED"):
-        lines.append(row_text(s,baseline[s],counts[s]))
+    for s in ("SECURED","SECUREDKNOWN","SECURED_PREPRINT","DUPLICATE","UNSOLVED"):
+        if s != "SECUREDKNOWN" or baseline[s] or counts[s]:
+            lines.append(row_text(s,baseline[s],counts[s]))
     lines.append(row_text("전체",sum(baseline.values()),sum(counts.values())))
     if colors:
         lines += ["",f"{', '.join(colors)}의 PDF를 검사할 때 내장 색상 프로필을 읽는 과정에서 MuPDF 경고가 있었다. "
