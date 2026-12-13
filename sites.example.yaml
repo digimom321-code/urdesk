@@ -1,7 +1,7 @@
 # 각 사이트 키는 로컬 자격 증명의 이름으로도 쓰입니다.
 # 필요한 항목만 sites.yaml에 옮기고 공식 주소와 로그인 성공 문구를 확인하세요.
 sites:
-  kmou_library:
+  sample_library:
     display_name: 예시 도서관 (자리 표시용)
     login_url: https://placeholder.example.invalid/login
     profile: .chrome-cdp

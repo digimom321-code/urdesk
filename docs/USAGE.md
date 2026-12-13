@@ -258,7 +258,7 @@ CLI에서는 **Ctrl+C**를 한 번 누르고 보고서 작성을 기다립니다
 
 ## 6. 사이트 등록 심화
 
-[sites.example.yaml](../sites.example.yaml)에는 자리 표시용 `kmou_library`와 가상의 `university_library`가 있습니다. 실제로 쓸 항목만 `sites.yaml`의 `sites:` 아래에 둡니다. 기존 등록 내역이 있으면 해당 항목만 편집합니다. YAML을 직접 편집할 때는 트레이를 종료합니다.
+[sites.example.yaml](../sites.example.yaml)에는 자리 표시용 `sample_library`와 가상의 `university_library`가 있습니다. 실제로 쓸 항목만 `sites.yaml`의 `sites:` 아래에 둡니다. 기존 등록 내역이 있으면 해당 항목만 편집합니다. YAML을 직접 편집할 때는 트레이를 종료합니다.
 
 ### 6.1 필드별 설정
 
@@ -406,7 +406,7 @@ Antigravity CLI를 종료하고 새 세션을 엽니다. “urdesk의 status 도
 
 | 기본 위치 | 내용 |
 |---|---|
-| `out/papers/` | 검증한 PDF를 보관합니다. 형식 점검에 실패한 HTML도 남을 수 있으므로 확장자와 판정을 확인하세요. |
+| `_incoming/_voice_ur/` | 검증한 PDF를 보관합니다. 형식 점검에 실패한 HTML도 남을 수 있으므로 확장자와 판정을 확인하세요. |
 | `out/voice/VOICE_ALL.md` | 기본 큐의 종료 사유, 상태별 통계와 경로입니다. |
 | `state/voice_ledger.jsonl` | 기본 큐의 항목별 처리 이력입니다. 한 줄이 하나의 JSON 이벤트입니다. |
 | `out/litfetch/QUEUE.md`, `state/lit_queue_ledger.jsonl` | 별도 문헌 큐의 보고서와 원장입니다. |

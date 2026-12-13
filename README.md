@@ -44,7 +44,7 @@ if (!(Test-Path .\ur_config.yaml)) { Copy-Item .\config.example.yaml .\ur_config
 
 1. 알림 영역의 파란 **UR** 아이콘을 우클릭합니다. **대시보드 열기**에서 처음에는 전체 0건이 보입니다.
 2. [CSV 예시](docs/USAGE.md#queue)에 맞춰 `state/voice_queue.csv`를 만듭니다. 기관 로그인이 필요하면 **계정 관리 열기 → + 사이트 추가**에서 등록합니다.
-3. 이용 조건을 확인한 뒤 **큐 실행**을 누릅니다. PDF는 `out/papers/`, 보고서는 `out/voice/VOICE_ALL.md`에서 확인합니다.
+3. 이용 조건을 확인한 뒤 **큐 실행**을 누릅니다. PDF는 `_incoming/_voice_ur/`, 보고서는 `out/voice/VOICE_ALL.md`에서 확인합니다.
 
 [설치와 첫 실행](docs/USAGE.md#install) · [중단과 이어하기](docs/USAGE.md#resume) · [MCP 등록](docs/USAGE.md#mcp) · [문제 해결](docs/USAGE.md#faq)
 

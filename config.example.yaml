@@ -84,7 +84,7 @@ unsolved_reasons:
     article_identifier_unavailable: NO_VERIFIED_PDF
     no_verified_pdf_response: NO_VERIFIED_PDF
     no_pdf: NO_VERIFIED_PDF
-staging_dir: out/papers
+staging_dir: _incoming/_voice_ur
 dup_scan_roots: []
 lanes:
   priority: []

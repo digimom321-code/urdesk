@@ -12,6 +12,7 @@ profiles/
 state/
 demo_state/
 out/
+_incoming/
 *.jsonl
 *.csv
 *.log
