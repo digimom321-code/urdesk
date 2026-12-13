@@ -14,22 +14,16 @@ from PySide6.QtCore import QObject, QTimer, Signal, Qt
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
-from cred_dialog import AccountDialog, STATUS
+from cred_dialog import AccountDialog
 from ur import desk, sitefiles as files, trayservice
 from ur.siteauth import ensure_session
+from ur import traylog
+from ur.traylog import failure, log
 
-LOG = files.ROOT / "out" / "tray" / "tray.log"
 PIPE = "URDeskTray-v2"
 ACTIONS = (("상태 보기","status"), ("계정 관리 열기","accounts"), ("대시보드 열기","dashboard"),
            ("큐 실행","start"), ("큐 중지","stop"), ("사이트 로그인 갱신","sessions"), ("종료","quit"))
 DEMO_ACTIONS = {"status", "accounts", "dashboard", "quit"}
-_log_lock = threading.Lock()
-
-
-def log(event):
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with _log_lock, LOG.open("a", encoding="utf-8") as out:
-        out.write(files.now() + " " + event + "\n")
 
 
 class DiagnosticStream:
@@ -70,6 +64,7 @@ class Tray(QObject):
         self.app = app
         self.state_dir = state_dir
         self.dialog = None
+        self.active_session = None
         self.jobs = {}
         self.closing = False
         self.queue_state = "대기"
@@ -84,8 +79,8 @@ class Tray(QObject):
         self.server = None
         try:
             self.server = trayservice.serve(lambda: self.queue_state, state_dir)
-        except OSError:
-            log("DASHBOARD_PORT_UNAVAILABLE")
+        except OSError as exc:
+            failure("DASHBOARD_PORT_UNAVAILABLE", "BIND_ERROR", exc)
         self.icon.run_detached()
         log("TRAY_READY")
 
@@ -98,8 +93,8 @@ class Tray(QObject):
         if self.icon.HAS_NOTIFICATION:
             try:
                 self.icon.notify(message, "URDesk")
-            except (OSError, RuntimeError):
-                log("NOTIFICATION_UNAVAILABLE")
+            except (OSError, RuntimeError) as exc:
+                failure("NOTIFICATION_UNAVAILABLE", "NOTIFY_ERROR", exc)
 
     def work(self, name, fn):
         if name in self.jobs or self.closing:
@@ -107,33 +102,80 @@ class Tray(QObject):
         stop = threading.Event()
         def run():
             try:
+                log(f"TRACE WORKER_START job={name}")
                 result = fn(stop)
-            except Exception:
+            except Exception as exc:
+                failure("WORKER_FAIL job=" + name, "UNHANDLED_EXCEPTION", exc)
                 result = {"failed": True}
             self.finished.emit(name, result)
-        thread = threading.Thread(target=run, name="urdesk-" + name)
-        self.jobs[name] = (thread,stop)
-        thread.start()
+        try:
+            thread = threading.Thread(target=run, name="urdesk-" + name)
+            self.jobs[name] = (thread,stop)
+            thread.start()
+        except Exception as exc:
+            failure("WORKER_FAIL job=" + name, "THREAD_START_ERROR", exc)
+            self.done(name, {"failed": True})
 
     def show_session(self, key, result):
+        self.active_session = (key, result) if result["status"] in ("CHECKING", "WAITING") else None
         if self.dialog:
-            self.dialog.reload(key)
-            message = STATUS.get(result.get("status"), "? 미확인")
-            if result.get("status") == "LOGIN_NEEDED":
-                message += " · LOGIN_NEEDED · Chrome에서 직접 로그인하세요."
-            self.dialog.notice.setText(message)
-        log("SESSION_" + result["status"])
+            self.dialog.show_session(key, result)
+
+    def check_session(self, key, stop):
+        waiting = failed = False
+
+        def event(name, reason=None, exc=None):
+            nonlocal waiting, failed
+            if name == "LOGIN_NEEDED":
+                waiting = True
+                log(f"SESSION_LOGIN_NEEDED site={key} reason={reason} phase=waiting")
+                self.session_result.emit(key, {"status": "WAITING", "reason": reason})
+            elif exc is not None:
+                failure(f"{name} site={key}", reason, exc)
+                failed |= name == "WORKER_FAIL"
+            else:
+                log(f"TRACE {name} site={key}")
+
+        try:
+            result = ensure_session(key, stop=stop, on_event=event)
+            status, reason = result["status"], result["reason"]
+        except Exception as exc:
+            event("WORKER_FAIL", "SESSION_EXCEPTION", exc)
+            status, reason = "UNKNOWN", "SESSION_EXCEPTION"
+            result = {"status": status, "reason": reason}
+        if not failed and (status == "UNKNOWN" or reason in ("UNREGISTERED", "CANCELLED")):
+            failure(f"WORKER_FAIL site={key}", reason)
+            result = {"status": "UNKNOWN", "reason": reason}
+            failed = True
+        if waiting and status == "LOGIN_NEEDED":
+            log(f"SESSION_WAIT_ENDED site={key} reason={reason}")
+        else:
+            log(f"SESSION_{result['status']} site={key} reason={reason}")
+        self.session_result.emit(key, result)
+        return failed
 
     def refresh(self, keys):
+        log("TRACE ACTION_SESSION_REFRESH site=" + ",".join(keys))
+        if self.closing or "sessions" in self.jobs:
+            failure("SESSION_REFRESH_REJECTED", "CLOSING" if self.closing else "BUSY")
+            message = "트레이 종료 중입니다." if self.closing else "사이트 세션 점검이 진행 중입니다."
+            if self.dialog:
+                self.dialog.notice.setText(message)
+            self.notify(message)
+            return
+
         def run(stop):
-            for key in keys:
+            failed = False
+            for index, key in enumerate(keys):
                 if stop.is_set():
                     break
-                self.session_result.emit(key, ensure_session(key, stop=stop))
-            return {}
-        if "sessions" in self.jobs:
-            self.notify("사이트 세션 점검이 진행 중입니다.")
-            return
+                if index:
+                    self.session_result.emit(key, {"status": "CHECKING"})
+                failed |= self.check_session(key, stop)
+            return {"failed": failed}
+
+        if keys:
+            self.show_session(keys[0], {"status": "CHECKING"})
         self.work("sessions", run)
 
     def collect(self, stop):
@@ -149,15 +191,23 @@ class Tray(QObject):
         if action == "status":
             self.work("status", lambda stop: desk.status({"state_dir": self.state_dir})["voice"])
         elif action == "accounts":
+            opened = self.dialog is None or not self.dialog.isVisible()
             if self.dialog is None:
                 self.dialog = AccountDialog(lambda k: self.refresh([k]), self.state_dir)
-            self.dialog.reload()
-            self.dialog.showNormal()
+                if self.active_session:
+                    self.dialog.show_session(*self.active_session)
+            elif opened:
+                self.dialog.reload()
+            window = self.app.activeModalWidget() or self.dialog
+            if opened or window.isMinimized():
+                window.showNormal()
             # Startup shortcuts may supply SW_HIDE or SW_SHOWMINNOACTIVE to the first native window.
-            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(int(self.dialog.winId())), 1)
-            self.dialog.raise_()
-            self.dialog.activateWindow()
-            log("ACCOUNTS_OPENED")
+            hwnd = ctypes.c_void_p(int(window.winId()))
+            ctypes.windll.user32.ShowWindow(hwnd, 5)
+            window.raise_()
+            window.activateWindow()
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+            log("ACCOUNTS_OPENED" if opened else "TRACE ACCOUNTS_FOCUSED")
         elif action == "dashboard":
             if self.server:
                 webbrowser.open(f"http://127.0.0.1:{self.server.server_port}/", new=2)
@@ -182,6 +232,8 @@ class Tray(QObject):
 
     def done(self, name, result):
         self.jobs.pop(name, None)
+        if name == "sessions" and self.active_session:
+            self.show_session(self.active_session[0], {"status": "UNKNOWN", "reason": "WORKER_STOPPED"})
         log(name.upper() + ("_ERROR" if result.get("failed") else "_DONE"))
         if name == "queue":
             if result.get("failed") or result.get("exit") == 1:
@@ -211,7 +263,6 @@ class Tray(QObject):
 
 
 def main():
-    global LOG
     parser = argparse.ArgumentParser(prog="URDeskTray")
     parser.add_argument("--state-dir", type=Path, help="가상 큐·원장·세션을 표시할 데모 폴더")
     parser.add_argument("--accounts", action="store_true", help="계정 관리 창 열기")
@@ -224,10 +275,12 @@ def main():
             desk.status({"state_dir": args.state_dir})
         except (OSError, ValueError, KeyError) as error:
             parser.error(str(error))
-        LOG = args.state_dir / "tray.log"
+        traylog.LOG = args.state_dir / "tray.log"
         suffix = hashlib.sha256(str(args.state_dir).casefold().encode()).hexdigest()[:16]
         pipe = f"{PIPE}-demo-{suffix}"
     sys.stderr = DiagnosticStream()
+    sys.excepthook = lambda kind, exc, tb: failure("UNHANDLED_EXCEPTION", "GUI_ERROR", exc)
+    threading.excepthook = lambda args: failure("UNHANDLED_EXCEPTION", "THREAD_ERROR", args.exc_value)
     if sys.stdout is None:
         sys.stdout = DiagnosticStream()
     app = QApplication(sys.argv)
@@ -253,7 +306,7 @@ def run_instance(app, args, pipe):
     incoming = QLocalServer()
     incoming.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     if not incoming.listen(pipe):
-        log("INSTANCE_UNAVAILABLE")
+        failure("INSTANCE_UNAVAILABLE", "IPC_LISTEN_ERROR")
         return 1
     tray = Tray(app, args.state_dir)
     def connection():

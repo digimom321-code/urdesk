@@ -8,8 +8,21 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ur import credstore, desk, sitefiles as files
+from ur.traylog import failure, log
 
-STATUS = {"LOGGED_IN": "● 로그인됨", "LOGIN_NEEDED": "○ 미로그인", "UNKNOWN": "? 미확인"}
+STATUS = {"LOGGED_IN": "● 로그인됨", "LOGIN_NEEDED": "○ 로그인 필요",
+          "CHECKING": "세션 확인 중…", "WAITING": "Chrome 로그인 대기 중"}
+
+
+def session_text(result):
+    reason = result.get("reason")
+    if reason == "CHROME_NOT_FOUND":
+        return "크롬을 찾을 수 없다"
+    if reason == "CANCELLED":
+        return "세션 갱신 취소됨"
+    if result.get("status") in STATUS:
+        return STATUS[result["status"]]
+    return "세션 갱신 실패" if reason and reason != "ACCOUNT_CHANGED" else "? 미확인"
 
 
 def save_account(key, entry, username, password, previous):
@@ -120,9 +133,11 @@ class SiteEditor(QDialog):
                     entry.pop(name, None)
             save_account(key, entry, values["username"], values["password"], self.previous)
         except ValueError as exc:
+            failure("ACCOUNT_SAVE_FAIL", "INVALID_ACCOUNT", exc)
             self.error.setText(credstore.redact(str(exc)))
             return
-        except Exception:
+        except Exception as exc:
+            failure("ACCOUNT_SAVE_FAIL", "SAVE_ERROR", exc)
             self.error.setText("사이트 또는 Windows 자격 증명을 저장할 수 없습니다.")
             return
         self.fields["password"].clear()
@@ -136,6 +151,7 @@ class AccountDialog(QDialog):
         super().__init__()
         self.state_dir = state_dir
         self.refresh_session = refresh_session
+        self.pending = {}
         self.setWindowTitle("URDesk · 계정 관리")
         self.resize(730, 370)
         self.setStyleSheet("QDialog{background:#f5f8fb} QTableWidget{background:white;gridline-color:#d9e2ec} QPushButton{padding:6px 11px}")
@@ -144,6 +160,7 @@ class AccountDialog(QDialog):
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["표시 이름", "아이디", "비밀번호 등록", "마지막 세션 상태"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -179,7 +196,7 @@ class AccountDialog(QDialog):
             sites, cache, vault = files.sites(), files.sessions(), credstore.accounts()
         self.table.setRowCount(len(sites))
         for i,(key, site) in enumerate(sorted(sites.items())):
-            status = STATUS.get(cache.get(key, {}).get("status"), "? 미확인")
+            status = session_text(self.pending.get(key, cache.get(key, {})))
             for col, value in enumerate((site["display_name"], credstore.MASK if key in vault else "—",
                                          "●" if key in vault else "—", status)):
                 item = QTableWidgetItem(value)
@@ -187,6 +204,25 @@ class AccountDialog(QDialog):
                 self.table.setItem(i, col, item)
             if key == select:
                 self.table.selectRow(i)
+
+    def show_session(self, key, result):
+        status = result["status"]
+        if status in ("CHECKING", "WAITING"):
+            self.pending[key] = result
+        else:
+            self.pending.pop(key, None)
+        text = session_text(result)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 3)
+            if item.data(Qt.ItemDataRole.UserRole) == key:
+                item.setText(text)
+                message = text
+                if status in ("WAITING", "LOGIN_NEEDED"):
+                    message += " · Chrome에서 직접 로그인하세요."
+                elif status == "UNKNOWN":
+                    message += " · " + result["reason"]
+                self.notice.setText(message)
+                break
 
     def edit(self, existing):
         key = self.selected() if existing else None
@@ -205,11 +241,19 @@ class AccountDialog(QDialog):
             try:
                 delete_account(key)
                 self.reload()
-            except Exception:
+            except Exception as exc:
+                failure("ACCOUNT_DELETE_FAIL", "DELETE_ERROR", exc)
                 self.notice.setText("다른 작업이 끝난 후 삭제를 다시 시도하세요.")
 
     def refresh(self):
         key = self.selected()
-        if key:
-            self.notice.setText("Chrome에서 세션을 확인하고 있습니다.")
+        if not key:
+            log("TRACE ACTION_SESSION_REFRESH site=none")
+            failure("SESSION_REFRESH_REJECTED", "NO_SELECTION")
+            self.notice.setText("세션을 갱신할 사이트를 선택하세요.")
+            return
+        try:
             self.refresh_session(key)
+        except Exception as exc:
+            failure("WORKER_FAIL site=" + key, "REFRESH_START_ERROR", exc)
+            self.show_session(key, {"status": "UNKNOWN", "reason": "REFRESH_START_ERROR"})

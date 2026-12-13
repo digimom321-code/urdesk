@@ -81,12 +81,22 @@ async def fill_library_field(page, selector, kind, key):
         raise NeedsCredential("도서관 로그인 입력란을 확인하세요.") from None
 
 
+class ChromeNotFound(FileNotFoundError):
+    pass
+
+
 def chrome_executable():
     for base in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        path = Path(os.environ.get(base, "")) / "Google/Chrome/Application/chrome.exe"
+        if not os.environ.get(base):
+            continue
+        path = Path(os.environ[base]) / "Google/Chrome/Application/chrome.exe"
         if path.is_file():
             return str(path)
-    raise RuntimeError("Chrome 실행 파일을 찾을 수 없습니다.")
+    raise ChromeNotFound("Chrome 실행 파일을 찾을 수 없습니다.")
+
+
+def _ignore_event(event, reason=None, exc=None):
+    pass
 
 
 def _port(profile):
@@ -127,7 +137,7 @@ def _port(profile):
 
 
 @contextmanager
-def page_for(key, site, *, fresh=False):
+def page_for(key, site, *, fresh=False, on_event=_ignore_event):
     # Wire tracing includes input values. Keep authentication out of those traces.
     for var in ("DEBUGP", "PWDEBUG", "DEBUG"):
         os.environ.pop(var, None)
@@ -135,12 +145,19 @@ def page_for(key, site, *, fresh=False):
     with files.locked("browser-" + profile.name):
         port, running = _port(profile)
         if not port and not running:
+            on_event("SPAWN_CHROME")
             profile.mkdir(parents=True, exist_ok=True)
-            subprocess.Popen([chrome_executable(), "--remote-debugging-port=0",
-                              "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
-                              "--no-first-run", "--no-default-browser-check", "about:blank"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            executable = chrome_executable()
+            try:
+                subprocess.Popen([executable, "--remote-debugging-port=0",
+                                  "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
+                                  "--no-first-run", "--no-default-browser-check", "about:blank"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            except FileNotFoundError as exc:
+                raise ChromeNotFound(exc.errno, "Chrome 실행 파일을 찾을 수 없습니다.") from exc
+        else:
+            on_event("REUSE_CHROME")
         deadline = time.monotonic() + 12
         while not port and time.monotonic() < deadline:
             time.sleep(.25)
@@ -158,8 +175,8 @@ def page_for(key, site, *, fresh=False):
                     if tab.evaluate("window.name") == tag:
                         page = tab
                         break
-                except BrowserError:
-                    pass
+                except BrowserError as exc:
+                    on_event("TAB_PROBE_FAILED", "CHECK_NEXT_TAB", exc)
         if page is None:
             page = ctx.new_page()
         page.set_default_timeout(5500)
@@ -199,7 +216,18 @@ def site_slot(key, site, stop):
         yield
 
 
-def marker(page, site):
+def _wait_for_page(page, stop, seconds):
+    # Event.wait alone leaves sync Playwright's cached page.url stale after SSO
+    # redirects. Pump the driver while keeping tray shutdown responsive.
+    deadline = time.monotonic() + seconds
+    while not stop.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        page.wait_for_timeout(min(remaining, .25) * 1000)
+
+
+def marker(page, site, on_event=_ignore_event):
     if not same_origin(page.url, site["login_url"]):
         return None
     markers = [site["success_marker"]] if site.get("success_marker") else MARKERS
@@ -209,33 +237,48 @@ def marker(page, site):
           const body=(document.body?.innerText || '').toLowerCase();
           return ms.find(m => body.includes(m.toLowerCase())) || null;
         }""", markers)
-    except BrowserError:
+    except BrowserError as exc:
+        on_event("MARKER_PROBE_FAILED", "CHECK_AFTER_NAVIGATION", exc)
         return None
 
 
-def _attempt(page, key, site, stop, wait):
+def _attempt(page, key, site, stop, wait, on_event):
     page.bring_to_front()
+    if on_event is not _ignore_event:
+        # Activating a tab alone can leave its native window minimized.
+        try:
+            cdp = page.context.new_cdp_session(page)
+            try:
+                window = cdp.send("Browser.getWindowForTarget")
+                if window["bounds"].get("windowState") == "minimized":
+                    cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"],
+                                                         "bounds": {"windowState": "normal"}})
+            finally:
+                cdp.detach()
+        except BrowserError as exc:
+            on_event("RESTORE_FAILED", "CHROME_WINDOW", exc)
     if site.get("session_url"):
         try:
             page.goto(site["session_url"], wait_until="domcontentloaded")
             end = time.monotonic() + 2
             while time.monotonic() < end and not stop.is_set():
-                if found := marker(page, site):
+                if found := marker(page, site, on_event):
                     page.evaluate("tag => {window.name=tag}", "URDesk/" + key)
                     return "LOGGED_IN", "EXISTING_SESSION", {} if site.get("success_marker") else {"success_marker":found}
-                stop.wait(.2)
-        except BrowserError:
-            pass
+                _wait_for_page(page, stop, .2)
+        except BrowserError as exc:
+            on_event("SESSION_PROBE_FAILED", "CHECK_LOGIN_PAGE", exc)
     try:
         response = page.goto(site["login_url"], wait_until="domcontentloaded")
-    except BrowserError:
+    except BrowserError as exc:
         # An already authenticated library tab can be redirected during navigation.
         if page.is_closed():
             raise
+        on_event("NAVIGATION_FAILED", "CHECK_REDIRECT", exc)
         response = None
     code = response.status if response else 0
     if code in (403, 429):
-        return _manual(page, site, stop, wait, "ACCESS_DENIED" if code == 403 else "RATE_LIMIT")
+        return _manual(page, site, stop, wait, "ACCESS_DENIED" if code == 403 else "RATE_LIMIT", on_event)
     if code >= 500:
         return "UNKNOWN", "SITE_UNAVAILABLE", {}
     deadline = time.monotonic() + 5
@@ -243,22 +286,24 @@ def _attempt(page, key, site, stop, wait):
         if same_origin(page.url, site["login_url"]):
             try:
                 page.evaluate("tag => {window.name=tag}", "URDesk/" + key)
-                if found := marker(page, site):
+                if found := marker(page, site, on_event):
                     return "LOGGED_IN", "EXISTING_SESSION", {} if site.get("success_marker") else {"success_marker":found}
                 if page.locator("input[type=password]:visible").count():
                     break
-            except BrowserError:
-                pass
-        stop.wait(.2)
+            except BrowserError as exc:
+                if page.is_closed():
+                    raise
+                on_event("FORM_PROBE_FAILED", "RETRY_AFTER_NAVIGATION", exc)
+        _wait_for_page(page, stop, .2)
     if stop.is_set():
         return "UNKNOWN", "CANCELLED", {}
     learned = {}
     reason = "FORM_NOT_FOUND"
     if same_origin(page.url, site["login_url"]):
-        if found := marker(page, site):
+        if found := marker(page, site, on_event):
             return "LOGGED_IN", "EXISTING_SESSION", {}
         if page.locator("iframe[src*='captcha' i]:visible, input[autocomplete=one-time-code]:visible").count():
-            return _manual(page, site, stop, wait, "INTERACTIVE_CHALLENGE")
+            return _manual(page, site, stop, wait, "INTERACTIVE_CHALLENGE", on_event)
         fields = site.get("fields", {})
         detect = not (fields.get("id") and fields.get("pw") and site.get("submit"))
         detected = page.evaluate(FORM) if detect else {}
@@ -282,39 +327,44 @@ def _attempt(page, key, site, stop, wait):
                 reason = "MARKER_MISSING"
                 limit = time.monotonic() + 10
                 while time.monotonic() < limit and not stop.is_set():
-                    if found := marker(page, site):
+                    if found := marker(page, site, on_event):
                         if detect:
                             learned = {"fields": {"id": form["id"], "pw": form["pw"]}, "submit": submit}
                         if not site.get("success_marker"):
                             learned["success_marker"] = found
                         return "LOGGED_IN", "CREDENTIAL_LOGIN", learned
-                    stop.wait(site["sleep_seconds"])
-            except NeedsCredential:
+                    _wait_for_page(page, stop, site["sleep_seconds"])
+            except NeedsCredential as exc:
                 reason = "CREDENTIAL_OR_FORM_NEEDED"
-            except BrowserError:
+                on_event("FORM_FAILED", reason, exc)
+            except BrowserError as exc:
                 reason = "FORM_NOT_READY"
-    return _manual(page, site, stop, wait, reason)
+                on_event("FORM_FAILED", reason, exc)
+    return _manual(page, site, stop, wait, reason, on_event)
 
 
-def _manual(page, site, stop, wait, reason):
+def _manual(page, site, stop, wait, reason, on_event):
     deadline = time.monotonic() + wait
+    if wait and not stop.is_set():
+        on_event("LOGIN_NEEDED", reason)
     while not stop.is_set():
         try:
-            if found := marker(page, site):
+            if found := marker(page, site, on_event):
                 page.evaluate("document.querySelector('#urdesk-login-notice')?.remove()")
                 return "LOGGED_IN", "MANUAL_LOGIN", {} if site.get("success_marker") else {"success_marker": found}
             if same_origin(page.url, site["login_url"]):
                 page.evaluate(BANNER)
-        except BrowserError:
+        except BrowserError as exc:
             if page.is_closed():
-                break
+                raise
+            on_event("BANNER_FAILED", "MANUAL_LOGIN", exc)
         if time.monotonic() >= deadline:
             break
-        stop.wait(min(site["sleep_seconds"], max(0, deadline - time.monotonic())))
+        _wait_for_page(page, stop, min(site["sleep_seconds"], deadline - time.monotonic()))
     return "LOGIN_NEEDED", "CANCELLED" if stop.is_set() else reason, {}
 
 
-def ensure_session(key, *, manual_wait=180, stop=None, fresh=False, page=None):
+def ensure_session(key, *, manual_wait=180, stop=None, fresh=False, page=None, on_event=_ignore_event):
     from contextlib import nullcontext
     key = files.site_key(key)
     site = files.sites().get(key)
@@ -322,13 +372,17 @@ def ensure_session(key, *, manual_wait=180, stop=None, fresh=False, page=None):
         return {"site": key, "status": "LOGIN_NEEDED", "reason": "UNREGISTERED"}
     stop = stop or threading.Event()
     try:
-        browser_page = nullcontext(page) if page is not None else page_for(key, site, fresh=fresh)
+        browser_page = nullcontext(page) if page is not None else page_for(key, site, fresh=fresh, on_event=on_event)
         with site_slot(key, site, stop), browser_page as tab:
-            state, reason, learned = _attempt(tab, key, site, stop, max(0, manual_wait))
-    except InterruptedError:
+            state, reason, learned = _attempt(tab, key, site, stop, max(0, manual_wait), on_event)
+    except InterruptedError as exc:
         state, reason, learned = "UNKNOWN", "CANCELLED", {}
-    except (OSError, RuntimeError, BrowserError, ValueError, IndexError):
-        state, reason, learned = "LOGIN_NEEDED", "BROWSER_OR_SITE_UNAVAILABLE", {}
+        on_event("WORKER_FAIL", reason, exc)
+    except (OSError, RuntimeError, BrowserError, ValueError, IndexError) as exc:
+        reason = "CHROME_NOT_FOUND" if isinstance(exc, ChromeNotFound) else "BROWSER_OR_SITE_UNAVAILABLE"
+        # Retain the existing CLI result contract for non-interactive callers.
+        state, learned = ("LOGIN_NEEDED" if on_event is _ignore_event else "UNKNOWN"), {}
+        on_event("WORKER_FAIL", reason, exc)
     files.record(key, "login", "BROWSER_SESSION", state, reason=reason)
     if fresh:
         return {"site": key, "status": state, "reason": reason}
