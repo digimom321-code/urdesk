@@ -382,9 +382,13 @@ def published_pdf_links(soup, landing, settings=None):
         "meta[name='citation_pdf_url' i][content], link[rel~='alternate' i][type='application/pdf' i][href]")
     hrefs = [tag.get("content") or tag.get("href") for tag in soup.select(selector)]
     for tag in soup.select("a[href]"):
+        href = tag["href"]
         label = " ".join(tag.stripped_strings).strip().casefold()
-        if label in {"pdf", "download pdf", "view pdf", "download full text", "full text (pdf)"}:
-            hrefs.append(tag["href"])
+        # Anchors whose path ends in .pdf are fulltext links even when their label
+        # is not one of the standard phrases (query strings included).
+        if urlsplit(href).path.lower().endswith(".pdf") or label in {"pdf", "download pdf",
+                "view pdf", "download full text", "full text (pdf)"}:
+            hrefs.append(href)
     return list(dict.fromkeys(urljoin(landing, href.strip()) for href in hrefs if href and href.strip()))
 
 
