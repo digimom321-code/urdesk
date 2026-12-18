@@ -211,7 +211,25 @@ def format_counts(counts):
 
 def read_queue(path):
     with location(path).open(encoding="utf-8-sig", newline="") as stream:
-        return list(csv.DictReader(stream))
+        rows = list(csv.DictReader(stream))
+    seen = set()
+    for line, row in enumerate(rows, start=2):
+        row["title"] = (row.get("title") or row.get("제목") or "").strip()
+        row["year"] = (row.get("year") or row.get("연도") or "").strip()
+        row["journal"] = (row.get("journal") or "").strip()
+        row["doi"] = doi_in(row.get("doi"))
+        if not row["doi"] and not row["title"] and row.get("status") != "no_ident":
+            raise ValueError(f"CSV {line}행에 DOI와 제목이 모두 없습니다")
+        key = (row.get("itemKey") or "").strip() or hashlib.sha256(
+            (row["doi"] or row["title"]).encode()).hexdigest()[:16]
+        if key in seen:
+            raise ValueError(f"CSV {line}행의 itemKey가 중복됩니다")
+        if re.search(r'[<>:"/\\|?*\x00-\x1f]', key + row["year"]):
+            raise ValueError(f"CSV {line}행의 itemKey 또는 연도에 파일명 금지 문자가 있습니다")
+        seen.add(key)
+        row["itemKey"] = key
+        row["status"] = row.get("status") or ("have_doi" if row["doi"] else "no_doi")
+    return rows
 
 
 def ledger_events(path):
@@ -280,7 +298,11 @@ class Proxy:
     def connect(self):
         from .siteauth import page_for
         from .sitefiles import sites
-        self.auth_page = self.stack.enter_context(page_for("kmou_library", sites()["kmou_library"]))
+        self.site_key = (self.cfg.get("login") or {}).get("site_key") or "kmou_library"
+        site = sites().get(self.site_key)
+        if not site:
+            raise PauseCollection("LOGIN_NEEDED: 등록한 사이트 키를 확인하세요")
+        self.auth_page = self.stack.enter_context(page_for(self.site_key, site))
         self.context = self.auth_page.context
 
     def authenticate(self):

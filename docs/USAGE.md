@@ -474,6 +474,10 @@ if ($entry -and (Test-Path -LiteralPath $entry.path -PathType Leaf)) {
 
 전용 Chrome 창에서 직접 로그인하고 **세션 갱신**을 누릅니다. 비밀번호가 바뀌었으면 [자격 증명](#credentials)을 갱신하세요. 원격 접속 시 로그인한 Windows 사용자와 세션이 동일한지 확인합니다.
 
+### LOGIN_BLOCK이 표시되고 프록시 수집이 멈춥니다
+
+프록시 수집 경로에서 로그인 실패가 3회 반복되면 **LOGIN_BLOCK** 상태로 일시 중단됩니다. 이는 사람 로그인을 기다리는 `LOGIN_NEEDED` 대기와 다른 코드다: LOGIN_BLOCK은 실패 누적으로 해당 회차에서 프록시 경로가 멈췄음을 뜻합니다. 세션을 갱신한 뒤 큐를 다시 실행하세요.
+
 ### 한글 경로나 출력이 깨집니다
 
 PowerShell 창에서 다음을 실행하고 같은 창에서 다시 시작합니다. CSV와 YAML은 UTF-8로 저장합니다. 공백을 포함한 경로는 따옴표로 감쌉니다.
