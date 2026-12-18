@@ -177,7 +177,7 @@ def enumerate_voice(cfg, options):
     if options.get("dry_run"):
         sample = rows[:options.get("limit") or 5]
         report = voice["smoke"]
-        contents = [f"# URDesk 열람 스모크", "", f"- 그룹 {group} · API {backend}",
+        contents = [f"# Voiceanalysis 열람 스모크", "", f"- 그룹 {group} · API {backend}",
                     f"- 컬렉션 {len(collections)}개 · 고유 서지 {len(rows)}건 · 표본 {len(sample)}건",
                     f"- 분류 {format_counts(counts)}", "", "| Zotero 키 | 유형 | DOI | 연도 | 상태 | 제목 | 저널 |",
                     "|---|---|---|---|---|---|---|"]
@@ -211,25 +211,7 @@ def format_counts(counts):
 
 def read_queue(path):
     with location(path).open(encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    seen = set()
-    for line, row in enumerate(rows, start=2):
-        row["title"] = (row.get("title") or row.get("제목") or "").strip()
-        row["year"] = (row.get("year") or row.get("연도") or "").strip()
-        row["journal"] = (row.get("journal") or "").strip()
-        row["doi"] = doi_in(row.get("doi"))
-        if not row["doi"] and not row["title"] and row.get("status") != "no_ident":
-            raise ValueError(f"CSV {line}행에 DOI와 제목이 모두 없습니다")
-        key = (row.get("itemKey") or "").strip() or hashlib.sha256(
-            (row["doi"] or row["title"]).encode()).hexdigest()[:16]
-        if key in seen:
-            raise ValueError(f"CSV {line}행의 itemKey가 중복됩니다")
-        if re.search(r'[<>:"/\\|?*\x00-\x1f]', key + row["year"]):
-            raise ValueError(f"CSV {line}행의 itemKey 또는 연도에 파일명 금지 문자가 있습니다")
-        seen.add(key)
-        row["itemKey"] = key
-        row["status"] = row.get("status") or ("have_doi" if row["doi"] else "no_doi")
-    return rows
+        return list(csv.DictReader(stream))
 
 
 def ledger_events(path):
@@ -298,11 +280,7 @@ class Proxy:
     def connect(self):
         from .siteauth import page_for
         from .sitefiles import sites
-        self.site_key = self.cfg["login"]["site_key"]
-        site = sites().get(self.site_key)
-        if not site:
-            raise PauseCollection("LOGIN_NEEDED: 등록한 사이트 키를 확인하세요")
-        self.auth_page = self.stack.enter_context(page_for(self.site_key, site))
+        self.auth_page = self.stack.enter_context(page_for("kmou_library", sites()["kmou_library"]))
         self.context = self.auth_page.context
 
     def authenticate(self):
@@ -311,7 +289,7 @@ class Proxy:
             return True
         if self.context is None:
             self.connect()
-        result = ensure_session(self.site_key, page=self.auth_page, manual_wait=0)
+        result = ensure_session("kmou_library", page=self.auth_page, manual_wait=0)
         self.authenticated = result["status"] == "LOGGED_IN"
         if not self.authenticated:
             self.failures = 3
@@ -323,7 +301,7 @@ class Proxy:
         while True:
             if not self.authenticate():
                 if self.failures >= 3:
-                    raise PauseCollection("LOGIN_NEEDED: 사이트 세션을 갱신하세요")
+                    raise PauseCollection("LOGIN_BLOCK: ??? 3? ?? ??")
                 continue
             try:
                 response = self.context.request.get(url, timeout=20000)
@@ -333,7 +311,7 @@ class Proxy:
                         self.authenticated = False
                         self.failures += 1
                         if self.failures >= 3:
-                            raise PauseCollection("LOGIN_NEEDED: 로그인 페이지로 세 번 이동했습니다")
+                            raise PauseCollection("LOGIN_BLOCK: ??? ??? 3? ?? ??")
                         continue
                     self.failures = 0
                     return response.status, response.body(), response.headers.get("content-type", ""), final
@@ -341,6 +319,11 @@ class Proxy:
                     response.dispose()
             except Error:
                 return 0, b"", "", url
+
+
+def library_credentials(settings):
+    from .credstore import get_cred
+    return get_cred("kmou_library")
 
 
 def openalex(row, cfg, session):
@@ -384,8 +367,7 @@ def published_pdf_links(soup, landing, settings=None):
     for tag in soup.select("a[href]"):
         href = tag["href"]
         label = " ".join(tag.stripped_strings).strip().casefold()
-        # Anchors whose path ends in .pdf are fulltext links even when their label
-        # is not one of the standard phrases (query strings included).
+        # 라벨이 표준 문구가 아니어도 경로가 .pdf로 끝나면 원문 링크다(쿼리 포함).
         if urlsplit(href).path.lower().endswith(".pdf") or label in {"pdf", "download pdf",
                 "view pdf", "download full text", "full text (pdf)"}:
             hrefs.append(href)
@@ -602,7 +584,7 @@ def current_status(row, history, stage):
 def collection_report(report, rows, statuses, history, elapsed, reason):
     counts = Counter(statuses.values())
     remaining = len(rows) - len(statuses)
-    lines = ["# URDesk 원문 PDF 수집", "", f"- 전체 {len(rows)}건",
+    lines = ["# Voiceanalysis 원문 PDF 수집", "", f"- 전체 {len(rows)}건",
              f"- 소요시간 {elapsed / 60:.1f}분", f"- 종료 사유 {reason}",
              "", "| 상태 | 건수 |", "|---|---:|"]
     states = ("PASS_MATCH", "SAVE_AS_DUP", "HAVE_FILE", "NO_IDENT", "NEED_HUMAN", "FAILED_FINAL")
@@ -627,17 +609,25 @@ def collect(cfg, options, queue=None):
         report = str(path.with_name(f"{path.stem}_DRY_RUN.md"))
     ledger = "state/lit_queue_ledger.jsonl" if queue else voice["ledger"]
     if not queue and not location(queue_path).exists():
-        if dry:
-            raise FileNotFoundError("기본 큐 CSV를 먼저 준비하세요.")
         enumerate_voice(cfg, {})
     rows = read_queue(queue_path)
+    if queue:
+        for row in rows:
+            row["title"] = row.get("title") or row.get("제목") or ""
+            row["year"] = row.get("year") or row.get("연도") or ""
+            row["doi"] = doi_in(row.get("doi"))
+            if not row["doi"] and not row["title"]:
+                raise ValueError("문헌 큐 행에 DOI와 제목이 모두 없습니다")
+            row["itemKey"] = row.get("itemKey") or hashlib.sha256(
+                (row["doi"] or row["title"]).encode()).hexdigest()[:16]
+            row.setdefault("status", "have_doi" if row["doi"] else "no_doi")
     meta = read_json(location(queue_path).with_suffix(".metadata.json"), {})
     by_key = {row["itemKey"]: row for row in rows}
     history = {key: entry for key, entry in ledger_rows(ledger).items() if key in by_key}
     start = time.monotonic()
     stage = location(cfg["staging_dir"])
     statuses = {}
-    reason = "COMPLETED"
+    reason = "??? ?? ??"
     exit_code = 0
     examined = 0
     cache = read_json("state/oa_cache.json", {}) if not queue else {}
@@ -670,7 +660,7 @@ def collect(cfg, options, queue=None):
         statuses = {row["itemKey"]: status for row in rows if (status := current_status(row, history, stage))}
         pending = [row for row in rows if row["itemKey"] not in statuses]
         if dry:
-            reason = "DRY_RUN"
+            reason = "?? ??? ??"
         else:
             with ExitStack() as stack:
                 session = stack.enter_context(requests.Session())
@@ -700,13 +690,13 @@ def collect(cfg, options, queue=None):
                             record(row, dict(status="OA_DONE", lookup_error=lookup_error))
                         lanes[lane].append((row, target))
                     elif not row["doi"] and not lookup_error:
-                        record(row, dict(status="NO_IDENT", source="OpenAlex 일치 항목 없음"))
+                        record(row, dict(status="NO_IDENT", source="OpenAlex ?? ??"))
                     elif lookup_error and row["doi"] and not lane:
                         record(row, dict(status="FAILED_TECH", source=lookup_error, lookup_error=lookup_error))
                         replay.append((row, None, False, [], lookup_error))
                     else:
                         record(row, dict(status="NEED_HUMAN" if row["doi"] else "NO_IDENT",
-                                         source=lane or lookup_error or "원문 후보 없음"))
+                                         source=lane or lookup_error or "?? ?? ?? ??"))
 
                 check_budget()
                 ordered_lanes = [iter(lanes[lane]) for lane in cfg["lanes"]["priority"]]
@@ -738,14 +728,14 @@ def collect(cfg, options, queue=None):
                         detail = try_pdf(target, fetch, row, cfg, vault)
                     else:
                         detail = dict(status="NEED_HUMAN" if not lookup_error else "FAILED_FINAL",
-                                      source=lookup_error or "원문 후보 없음")
+                                      source=lookup_error or "?? ?? ?? ??")
                     if detail["status"] not in TERMINAL:
                         detail.update(failure=detail["status"], status="FAILED_FINAL")
                     record(row, detail)
     except PauseCollection as error:
         reason, exit_code = str(error), 2
     except KeyboardInterrupt:
-        reason, exit_code = "INTERRUPTED", 130
+        reason, exit_code = "??? ??", 130
     except (OSError, RuntimeError, ValueError) as error:
         reason, exit_code = f"{type(error).__name__}: {error}", 1
     counts, remaining = collection_report(report, rows, statuses, history, time.monotonic() - start, reason)
@@ -800,18 +790,16 @@ def attach(options):
             invalid.append(entry["itemKey"])
         lines.append(f"| {entry['itemKey']} | {'PENDING' if valid else 'FAIL'} | {cell(path)} |")
     if check_only:
-        return dict(dry_run=True, checked=len(candidates), verified=len(candidates) - failed,
-                    failed=invalid, pending_review=len(candidates) - failed)
+        # Every verified file joins the offline attachment review queue.
+        verified = len(candidates) - failed
+        return dict(dry_run=True, checked=len(candidates), verified=verified, failed=invalid, pending_review=verified)
     lines.append("\nPENDING은 서고 심사와 정본 경로 확정 대기입니다.")
     write(report, "\n".join(lines) + "\n")
     return result(report, len(candidates), 1 if failed else (2 if candidates else 0), verified=len(candidates) - failed)
 
 
 def library(options):
-    try:
-        import lib_fetch
-    except ModuleNotFoundError as error:
-        raise RuntimeError("lib 명령은 별도 기관 연동 모듈 lib_fetch가 필요합니다.") from error
+    import lib_fetch
 
     async def acquire(cfg):
         stage = location(cfg["staging_dir"])
