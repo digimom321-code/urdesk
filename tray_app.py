@@ -54,6 +54,20 @@ def icon_image():
     return icon
 
 
+def session_alarm(key, status, reason):
+    """세션 종착 상태 중 사용자 알림이 필요한 것을 골라낸다. 표시 전용.
+
+    판정 로직은 건드리지 않는다: 권한 만료·접근 제한은 점검 결과가
+    LOGIN_NEEDED(또는 SITE_UNAVAILABLE)로 떨어지는 것을 그대로 읽는다.
+    CANCELLED는 사람이 취소한 것이므로 알리지 않는다.
+    """
+    if status == "LOGIN_NEEDED" and reason != "CANCELLED":
+        return f"{key} · 로그인 필요({reason}) — 계정 관리에서 갱신하세요"
+    if status == "UNKNOWN" and reason == "SITE_UNAVAILABLE":
+        return f"{key} · 사이트 점검 실패({reason}) — 잠시 후 다시 시도하세요"
+    return None
+
+
 class Tray(QObject):
     request = Signal(str)
     finished = Signal(str, object)
@@ -151,6 +165,9 @@ class Tray(QObject):
             log(f"SESSION_WAIT_ENDED site={key} reason={reason}")
         else:
             log(f"SESSION_{result['status']} site={key} reason={reason}")
+        alarm = session_alarm(key, status, reason)
+        if alarm:
+            self.notify(alarm)
         self.session_result.emit(key, result)
         return failed
 
