@@ -41,7 +41,41 @@ def harvest(options):
 def attach_check(options):
     if options.get("dry_run", True) is not True:
         raise ValueError("attach_check requires dry_run=true")
+    if options.get("item_key") or options.get("doi"):
+        return attach_lookup(options.get("item_key"), options.get("doi"))
     return voice.attach({"dry_run": True, "offline": True, "check_only": True})
+
+
+def attach_lookup(item_key=None, doi=None):
+    """개별 문헌 보유 조회 — 검증대장(합의부 Lv1)의 합계 한계 보완(2026-12-24 지적).
+       원장 최신 행에서 itemKey·DOI로 찾아 voice.attach와 동일 기준
+       (파일 존재 + SHA-256 일치)으로 실물을 검증한다. 쓰기 없음(읽기만)."""
+    records = voice.ledger_rows(voice.location(voice.config(bootstrap=False)["voice"]["ledger"]))
+    doi_norm = voice.doi_in(doi) if doi else ""
+    matches = []
+    for key, entry in records.items():
+        if item_key and key != item_key:
+            continue
+        if doi_norm:
+            entry_doi = voice.doi_in(entry.get("doi") or "")
+            if entry_doi != doi_norm:
+                continue
+        if not item_key and not doi_norm:
+            continue
+        path = voice.location(entry["path"]) if entry.get("path") else None
+        held = bool(path and path.is_file())
+        verified = bool(held and entry.get("sha256") and voice.digest(path) == entry["sha256"])
+        matches.append(dict(itemKey=key, doi=entry.get("doi") or "", title=entry.get("title") or "",
+                            status=entry.get("status"), held=held, verified=verified,
+                            path=str(path) if held else (str(path) if path else ""),
+                            sha256=entry.get("sha256") or ""))
+    if item_key and not matches and doi is None:
+        return dict(lookup=True, itemKey=item_key, found=False,
+                    note="원장에 해당 itemKey의 최신 행이 없다.")
+    if not matches:
+        return dict(lookup=True, found=False,
+                    note="원장에서 조건에 맞는 보유 기록을 찾지 못했다(미보유 또는 미등록).")
+    return dict(lookup=True, found=True, count=len(matches), matches=matches)
 
 
 def ledger_summary(path, key):
