@@ -36,6 +36,8 @@ BLOCK_TEXTS = ("Access denied", "blocked", "unusual traffic", "비정상 접근"
 # http_get 허용 호스트 — 레시피가 임의 주소를 긁지 않게 한다(확장은 편집으로).
 HTTP_GET_ALLOWED_HOSTS = ("desktop-efgv2te.tail8f1466.ts.net",)
 JSON_COND_RE = re.compile(r"^([A-Za-z0-9_.]+)\s*(==|!=|<=|>=|<|>)\s*(.+?)$")
+# 전용 프로필 브라우저 경로(cdP)에서만 쓰는 프로필 이름 형식 — 임의 경로 차단
+CDP_PROFILE_RE = re.compile(r"\.urdesk-profiles/[a-z0-9_-]{1,40}")
 
 
 class RecipeError(RuntimeError):
@@ -89,10 +91,19 @@ def ledger(recipe_id, app, status, reason, **extra):
     return entry
 
 
-def probe_blocked(app, page_text=None):
-    """차단 우선 상속 — 화면·응답 텍스트에서 DENIED·RATE_LIMIT 징후를 읽는다."""
-    haystack = (page_text or "").lower()
-    return any(word in haystack for word in DENY_PATTERNS)
+def probe_blocked(reason):
+    """차단 우선 상속 — 전송 계층 거부 신호만 본다(본문 단어 스캔 폐기).
+
+    본문 스캔은 폐기했다: /api/state JSON 안의 관측값(예: 다른 시스템의
+    'rate_limit_reached')까지 걸려 오탐이 났던 실측(2026-12-26) 반영.
+    DENIED·RATE_LIMIT는 http_get·CDP 채널이 돌려주는 상태 코드 사유로만
+    판정한다(HTTP_403·HTTP_429·ACCESS_DENIED·RATE_LIMIT).
+    """
+    code_match = re.search(r"HTTP_(\d{3})", reason or "")
+    if code_match and code_match.group(1) in ("403", "429"):
+        return True
+    upper = (reason or "").upper()
+    return any(word in upper for word in ("ACCESS_DENIED", "RATE_LIMIT"))
 
 
 def preflight(spec, app):
@@ -139,7 +150,7 @@ def wait_for_marker(spec, run_dir, page_texts=()):
             time.sleep(.2)
         return bool(joined.strip()) and False or False, f"본문에서 마커 미발견: {value}"
     if kind == "json":
-        docs = [t for t in texts if isinstance(t, str) and t.startswith("__JSON__")]
+        docs = [t for t in page_texts if isinstance(t, str) and t.startswith("__JSON__")]
         if not docs:
             return False, "json 마커 재료 없음 — http_get 스텝 선행 필요"
         best_note = "응답 없음"
@@ -213,21 +224,74 @@ def json_marker_ok(doc, expression):
     return True, "모든 조건 충족"
 
 
-def http_get(step, texts):
-    """GET만, https만, 허용 호스트만. 브라우저 조작·쿠키 열람 없음.
+def cdp_http_get(profile_rel, url, texts):
+    """전용 프로필 브라우저 경유 GET — 등록 기기 쿠키를 쓰되 러너는 값을 보지 못한다.
 
-    반환 (성공, payload). 401은 B형 세션 사망 신호로 run()에서
-    HUMAN_REQUIRED로 승격된다 — 등록 기기 쿠키는 브라우저 소유이며
-    러너가 쿠키 값을 다루지 않는다(값 노출 금지 규약).
+    쿠키는 Chrome 프로필 안에만 존재하고, playwright의 컨텍스트 요청
+    (ctx.request)이 브라우저 안에서 쿠키를 붙여 보낸다. 러너가 받는 것은
+    상태 코드와 응답 본문(JSON)뿐 — 자격·쿠키 값 노출 금지 규약 유지.
+    """
+    if not CDP_PROFILE_RE.fullmatch(profile_rel):
+        return False, "profile 형식 위반"
+    try:
+        from playwright.sync_api import sync_playwright
+        from ur.siteauth import _port, chrome_executable
+    except ImportError:
+        return False, "CDP_DEPS_MISSING"
+    profile = (files.ROOT / profile_rel).resolve()
+    with files.locked("browser-" + profile.name):
+        port, running = _port(profile)
+        if not port and not running:
+            profile.mkdir(parents=True, exist_ok=True)
+            try:
+                subprocess.Popen([chrome_executable(), "--remote-debugging-port=0",
+                                  "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
+                                  "--no-first-run", "--no-default-browser-check", "about:blank"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            except FileNotFoundError:
+                return False, "CHROME_NOT_FOUND"
+            deadline = time.monotonic() + 12
+            while not port and time.monotonic() < deadline:
+                time.sleep(.25)
+                port, _ = _port(profile)
+        if not port:
+            return False, "PROFILE_BROWSER_NO_DEBUG_PORT"
+        code, body = 0, ""
+        try:
+            with sync_playwright() as driver:
+                browser = driver.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=9000)
+                context = browser.contexts[0]
+                response = context.request.get(url, timeout=20000)
+                code = response.status
+                body = response.text() if code == 200 else ""
+        except Exception as exc:  # BrowserError·timeout — 사유 유형만 남긴다
+            return False, "CDP_FETCH_FAILED_" + type(exc).__name__
+    if code == 401:
+        return False, "SESSION_DEAD_401"  # 이 프로필에 등록 기기 세션 없음 — 사람 몫
+    if code != 200:
+        return False, f"HTTP_{code}"
+    texts.append(("__JSON__" + body) if body.lstrip()[:1] in "{[" else body)
+    return True, texts
+
+
+def http_get(step, texts):
+    """GET만, https만, 허용 호스트만. step에 profile이 있으면 전용 프로필
+    브라우저(CDP) 경유 — 등록 기기 세션을 쓰고 401은 B형 세션 사망 신호로
+    run()에서 HUMAN_REQUIRED로 승격된다. 쿠키 값은 일절 다루지 않는다.
     """
     url = step.get("url", "")
+    from urllib.parse import urlsplit
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.hostname not in HTTP_GET_ALLOWED_HOSTS:
+        return False, f"http_get 허용 호스트 외: {parsed.hostname}"
+    profile = step.get("profile")
+    if profile:
+        return cdp_http_get(str(profile), url, texts)
     try:
         from urllib.error import HTTPError
-        from urllib.request import ProxyHandler, build_opener, urlopen
-        from urllib.parse import urlsplit
-        parsed = urlsplit(url)
-        if parsed.scheme != "https" or parsed.hostname not in HTTP_GET_ALLOWED_HOSTS:
-            return False, f"http_get 허용 호스트 외: {parsed.hostname}"
+        from urllib.request import ProxyHandler, build_opener
         opener = build_opener(ProxyHandler({}))
         try:
             with opener.open(url, timeout=20) as response:
@@ -310,13 +374,13 @@ def run(recipe_id, approve=False, stop=None):
                     entry = ledger(recipe_id, app, "HUMAN_REQUIRED", "기기 미등록·세션 만료(401) — 사람이 PIN 등록 후 재실행")
                     return {"executed": True, "recipe_id": recipe_id, "status": "HUMAN_REQUIRED",
                             "reason": "세션 사망(401) — 자동 재로그인 시도 없음(B형 규칙)", "row_time": entry["time"]}
+                if probe_blocked(str(payload)):
+                    entry = ledger(recipe_id, app, "DENIED", f"전송 계층 거부({payload}) — 기록 후 정지")
+                    return {"executed": True, "recipe_id": recipe_id, "status": "DENIED",
+                            "reason": f"{payload} — on_fail 상속 정지", "row_time": entry["time"], "denied": True}
                 entry = ledger(recipe_id, app, "STEP_FAILED", str(payload)[:200])
                 return {"executed": True, "recipe_id": recipe_id, "status": "STEP_FAILED",
                         "reason": str(payload)[:200], "row_time": entry["time"]}
-            if probe_blocked(app, " ".join(payload if isinstance(payload, list) else [])):
-                entry = ledger(recipe_id, app, "DENIED", "차단 징후 관찰 — 기록 후 정지")
-                return {"executed": True, "recipe_id": recipe_id, "status": "DENIED",
-                        "reason": "차단 징후 — on_fail 상속 정지", "row_time": entry["time"], "denied": True}
             if stop.is_set():
                 entry = ledger(recipe_id, app, "CANCELLED", "stop 요청")
                 return {"executed": True, "recipe_id": recipe_id, "status": "CANCELLED",

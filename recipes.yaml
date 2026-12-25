@@ -56,9 +56,12 @@ recipes:
     permission: C2-2            # 열기·존재 확인 — 조작 없음
     type: B형                   # 세션의존 — 로그인 단계 없음, preflight 필수
     steps:
-      # /api/state는 등록 기기만 200(미등록 401) — 세션 유효의 기계 판정점
+      # /api/state는 등록 기기만 200(미등록 401) — 세션 유효의 기계 판정점.
+      # profile 지정 = 전용 프로필 브라우저(.urdesk-profiles/sillok) 경유 —
+      # 등록 기기 쿠키를 브라우저가 붙이고 러너는 값을 보지 않는다.
       - action: http_get
         url: https://desktop-efgv2te.tail8f1466.ts.net/api/state
+        profile: .urdesk-profiles/sillok
       - action: wait
         seconds: 1
     # 열림 마커(권장 기계판): 세션 유효 + poller 180초 내 + 정지 아님.
@@ -83,8 +86,10 @@ recipes:
       # 방법 B(주 판정): 상태 API. 방법 A(메뉴 data-view="ops:비서 상태" →
       # 「비서가 일하고 있어요」+「정상」)는 실측에서 화면 대조용으로 수행.
       # ?go=비서 함정(대화로 열림) 회피 — API 직접 조회는 경로 무관.
+      # profile = 전용 프로필 브라우저 경유(2026-12-26 승인) — 401 격차 해소.
       - action: http_get
         url: https://desktop-efgv2te.tail8f1466.ts.net/api/state
+        profile: .urdesk-profiles/sillok
       - action: wait
         seconds: 1
     wait_marker: {kind: json, value: "ok==True && state.poller.age_s<180 && state.stop==False"}
