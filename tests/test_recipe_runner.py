@@ -177,6 +177,19 @@ def test_lock_blocks_concurrent_same_app():
         t.join(10)
 
 
+def test_json_marker_and_host_guard():
+    doc = {"ok": True, "state": {"poller": {"age_s": 2}, "stop": False}}
+    good, note = runner.json_marker_ok(doc, "ok==True && state.poller.age_s<180 && state.stop==False")
+    assert good, note
+    bad, _ = runner.json_marker_ok(doc, "state.poller.age_s<1")
+    assert not bad
+    # 허용 호스트 가드 — 다른 호스트·http는 거절
+    ok, why = runner.http_get({"url": "http://example.com/x"}, [])
+    assert not ok and "호스트" in why
+    ok, why = runner.http_get({"url": "https://evil.example.com/x"}, [])
+    assert not ok and "호스트" in why
+
+
 def main():
     tmp = setup_module_style()
     tests = [(n, f) for n, f in sorted(globals().items())

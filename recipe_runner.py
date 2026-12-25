@@ -30,9 +30,12 @@ OUT_DIR = files.ROOT / "out" / "recipes"
 ACTOR = "RECIPE"
 ID_RE = re.compile(r"[a-z][a-z0-9_.]{0,62}")
 MAX_WAIT = 30
-ACTIONS = ("goto", "click", "fill", "key", "wait", "exec_local")
+ACTIONS = ("goto", "click", "fill", "key", "wait", "exec_local", "http_get")
 DENY_PATTERNS = ("denied", "rate_limit", "access_denied")
 BLOCK_TEXTS = ("Access denied", "blocked", "unusual traffic", "비정상 접근")
+# http_get 허용 호스트 — 레시피가 임의 주소를 긁지 않게 한다(확장은 편집으로).
+HTTP_GET_ALLOWED_HOSTS = ("desktop-efgv2te.tail8f1466.ts.net",)
+JSON_COND_RE = re.compile(r"^([A-Za-z0-9_.]+)\s*(==|!=|<=|>=|<|>)\s*(.+?)$")
 
 
 class RecipeError(RuntimeError):
@@ -59,8 +62,8 @@ def validate(rid, spec):
     if spec.get("type") not in ("A형", "B형"):
         raise RecipeError(f"{rid}: type은 A형·B형 중 하나")
     marker = spec.get("wait_marker") or {}
-    if marker.get("kind") not in ("text", "file", "selector") or not str(marker.get("value", "")).strip():
-        raise RecipeError(f"{rid}: wait_marker(kind text|file|selector + value) 필수 — 자기 보고 차단")
+    if marker.get("kind") not in ("text", "file", "selector", "json") or not str(marker.get("value", "")).strip():
+        raise RecipeError(f"{rid}: wait_marker(kind text|file|selector|json + value) 필수 — 자기 보고 차단")
     on_fail = spec.get("on_fail") or {}
     if on_fail.get("action") != "stop" or not on_fail.get("record", True):
         raise RecipeError(f"{rid}: on_fail은 기록 후 정지(stop+record)만 허용")
@@ -135,7 +138,111 @@ def wait_for_marker(spec, run_dir, page_texts=()):
                 return True, value
             time.sleep(.2)
         return bool(joined.strip()) and False or False, f"본문에서 마커 미발견: {value}"
-    return False, f"kind={kind} 판정기 미구현(v0는 file·text만)"
+    if kind == "json":
+        docs = [t for t in texts if isinstance(t, str) and t.startswith("__JSON__")]
+        if not docs:
+            return False, "json 마커 재료 없음 — http_get 스텝 선행 필요"
+        best_note = "응답 없음"
+        for doc_text in docs:
+            try:
+                doc = json.loads(doc_text[len("__JSON__"):])
+            except json.JSONDecodeError:
+                best_note = "응답이 JSON이 아님"
+                continue
+            good, note = json_marker_ok(doc, value)
+            if good:
+                return True, f"json 마커 충족: {value}"
+            best_note = note
+        return False, best_note
+    return False, f"kind={kind} 판정기 미구현(v0는 file·text·json만)"
+
+
+def _json_get(data, path):
+    """'state.poller.age_s' 꼴의 점 경로를 JSON에서 읽는다."""
+    node = data
+    for part in path.split("."):
+        if isinstance(node, dict):
+            node = node.get(part)
+        else:
+            return None
+    return node
+
+
+def _cond_value(raw):
+    text = raw.strip()
+    if text.lower() == "true":
+        return True
+    if text.lower() == "false":
+        return False
+    if text.lower() == "null":
+        return None
+    if re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return float(text) if "." in text else int(text)
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    return text
+
+
+def json_marker_ok(doc, expression):
+    """http_get JSON에 조건식 대조 — 'a.b<c && x==True' 꼴만 지원(v0.1).
+
+    파고드르는 게 아니라 조건식으로만 판정한다 — 마커 판정은 자기 보고가
+    아니라 응답 본문의 기계 대조다.
+    """
+    for clause in expression.split("&&"):
+        match = JSON_COND_RE.match(clause.strip())
+        if not match:
+            return False, f"조건식 해석 불가: {clause.strip()!r}"
+        path, op, raw = match.groups()
+        actual = _json_get(doc, path)
+        expected = _cond_value(raw)
+        try:
+            if op == "==":
+                good = actual == expected
+            elif op == "!=":
+                good = actual != expected
+            elif actual is None:
+                good = False
+            else:
+                a, b = (float(actual), float(expected))
+                good = {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+        except (TypeError, ValueError):
+            return False, f"비교 불가: {path}={actual!r} {op} {expected!r}"
+        if not good:
+            return False, f"조건 불충족: {path}={actual!r} {op} {expected!r}"
+    return True, "모든 조건 충족"
+
+
+def http_get(step, texts):
+    """GET만, https만, 허용 호스트만. 브라우저 조작·쿠키 열람 없음.
+
+    반환 (성공, payload). 401은 B형 세션 사망 신호로 run()에서
+    HUMAN_REQUIRED로 승격된다 — 등록 기기 쿠키는 브라우저 소유이며
+    러너가 쿠키 값을 다루지 않는다(값 노출 금지 규약).
+    """
+    url = step.get("url", "")
+    try:
+        from urllib.error import HTTPError
+        from urllib.request import ProxyHandler, build_opener, urlopen
+        from urllib.parse import urlsplit
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname not in HTTP_GET_ALLOWED_HOSTS:
+            return False, f"http_get 허용 호스트 외: {parsed.hostname}"
+        opener = build_opener(ProxyHandler({}))
+        try:
+            with opener.open(url, timeout=20) as response:
+                code = response.status
+                body = response.read(2_000_000).decode("utf-8", "replace")
+        except HTTPError as exc:
+            if exc.code == 401:
+                return False, "SESSION_DEAD_401"  # 기기 미등록·세션 만료 — 사람 몫
+            return False, f"HTTP_{exc.code}"
+    except Exception as exc:  # OSError·timeout — 사유만 남긴다
+        return False, "HTTP_GET_FAILED_" + type(exc).__name__
+    if code != 200:
+        return False, f"HTTP_{code}"
+    texts.append(("__JSON__" + body) if body.lstrip()[:1] in "{[" else body)
+    return True, texts
 
 
 def run_steps(spec, run_dir):
@@ -161,6 +268,12 @@ def run_steps(spec, run_dir):
             texts.append(completed.stdout or "")
         elif action == "wait":
             time.sleep(step.get("seconds", 1))
+        elif action == "http_get":
+            ok, payload = http_get(step, texts)
+            if not ok:
+                if payload == "SESSION_DEAD_401" and spec.get("type") == "B형":
+                    return False, "HUMAN_REQUIRED_SESSION_DEAD"
+                return False, payload
         else:
             return False, f"v0 미지원 action 실행 불가: {action}"
     return True, texts
@@ -193,6 +306,10 @@ def run(recipe_id, approve=False, stop=None):
             ledger(recipe_id, app, "STARTED", "runner_v0")
             ok, payload = run_steps(spec, run_dir)
             if not ok:
+                if payload == "HUMAN_REQUIRED_SESSION_DEAD":
+                    entry = ledger(recipe_id, app, "HUMAN_REQUIRED", "기기 미등록·세션 만료(401) — 사람이 PIN 등록 후 재실행")
+                    return {"executed": True, "recipe_id": recipe_id, "status": "HUMAN_REQUIRED",
+                            "reason": "세션 사망(401) — 자동 재로그인 시도 없음(B형 규칙)", "row_time": entry["time"]}
                 entry = ledger(recipe_id, app, "STEP_FAILED", str(payload)[:200])
                 return {"executed": True, "recipe_id": recipe_id, "status": "STEP_FAILED",
                         "reason": str(payload)[:200], "row_time": entry["time"]}

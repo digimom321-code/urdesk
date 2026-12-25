@@ -15,10 +15,14 @@
 #   steps         — [{action, …}] 지원 action:
 #                     goto {url} · click {selector} · fill {selector, value_env}
 #                     · key {combo} · wait {seconds ≤ 30} · exec_local {command}
+#                     · http_get {url} (v0.1 — GET만, https만, 응답 본문을
+#                       마커 판정 재료로 수집. 브라우저 조작 없음)
 #                     (exec_local은 이 작업 폴더 안의 스크립트만. value_env는
 #                     자격 값을 레시피에 적지 않고 env·WinVault 경유로만 받는다)
-#   wait_marker   — 필수. 성공 판정 마커 {kind: text|file|selector, value}.
+#   wait_marker   — 필수. 성공 판정 마커 {kind: text|file|selector|json, value}.
 #                   이것이 없는 레시피는 러너가 거절한다(자기 보고 차단).
+#                   kind=json은 http_get 수집 JSON에 조건식(예:
+#                   "ok==True && state.poller.age_s<180")을 대조한다.
 #   on_fail       — {action: stop, record: true} 만 허용(기록 후 정지).
 #                   DENIED·RATE_LIMIT는 레시피와 무관하게 러너가 상속한다.
 #
@@ -44,29 +48,44 @@ recipes:
     wait_marker: {kind: file, value: "dummy_marker.txt"}
     on_fail: {action: stop, record: true}
 
-  # ── 실록(史庫) 레시피 초안 3건 — 스키마 확정용 초안. 실측은 화면
-  #    정보 확인 후 별도 칸에서 한다. 마커 후보는 화면 문구 기준이며
-  #    실측에서 확정 전까지 (초안)으로 표시한다.
+  # ── 실록(史庫) 레시피 — 2026-12-26 화면정보 문서로 확정·실측.
+  #    실록 = 서버PC 비서 대시보드(Tailscale). 등록 기기 30일 기억 — 세션 의존.
+  #    PIN 자동입력(A형)은 별도 승인 칸(5회 오류 시 15분 잠금) — 이번엔 B형만.
   sillok.open:
     app: sillok
-    permission: C2-2            # 열람·상태 확인 — 읽기·보고만
+    permission: C2-2            # 열기·존재 확인 — 조작 없음
     type: B형                   # 세션의존 — 로그인 단계 없음, preflight 필수
-    steps: []                   # (초안) 화면 URL·탐색 경로 확정 후 채움
-    wait_marker: {kind: text, value: "(초안) 목록|검색 결과"}   # 목록 화면 도달
+    steps:
+      # /api/state는 등록 기기만 200(미등록 401) — 세션 유효의 기계 판정점
+      - action: http_get
+        url: https://desktop-efgv2te.tail8f1466.ts.net/api/state
+      - action: wait
+        seconds: 1
+    # 열림 마커(권장 기계판): 세션 유효 + poller 180초 내 + 정지 아님.
+    # 화면 판정(탭 제목 「실록 비서」로 끝남 + #sidelink 「비서 연결됨»)은
+    # 실측에서 함께 대조한다 — 화면은 러너 밖 관찰, API가 주 판정.
+    wait_marker: {kind: json, value: "ok==True && state.poller.age_s<180 && state.stop==False"}
     on_fail: {action: stop, record: true}
 
   sillok.approve:
     app: sillok
     permission: C2-3            # 승인·판정 수반 — 실행 전 사람 승인 단추 필수
     type: B형
-    steps: []                   # (초안) 승인 화면 경로·버튼 셀렉터 확정 후 채움
-    wait_marker: {kind: text, value: "(초안) 승인 완료|처리되었습니다"}
+    steps: []                   # (3-a 드라이런·3-b 실승인 — 열린 결정 카드 확보 후 채움)
+    wait_marker: {kind: json, value: "ok==True"}   # (초안) 카드 closed+approve+applied_at 대조로 교체 예정
     on_fail: {action: stop, record: true}
 
   sillok.status:
     app: sillok
     permission: C2-2
     type: B형
-    steps: []                   # (초안) 상태 조회 화면 확정 후 채움
-    wait_marker: {kind: text, value: "(초안) 상태|이력"}
+    steps:
+      # 방법 B(주 판정): 상태 API. 방법 A(메뉴 data-view="ops:비서 상태" →
+      # 「비서가 일하고 있어요」+「정상」)는 실측에서 화면 대조용으로 수행.
+      # ?go=비서 함정(대화로 열림) 회피 — API 직접 조회는 경로 무관.
+      - action: http_get
+        url: https://desktop-efgv2te.tail8f1466.ts.net/api/state
+      - action: wait
+        seconds: 1
+    wait_marker: {kind: json, value: "ok==True && state.poller.age_s<180 && state.stop==False"}
     on_fail: {action: stop, record: true}
