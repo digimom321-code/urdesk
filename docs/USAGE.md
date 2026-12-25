@@ -2,7 +2,7 @@
 
 처음이라면 [설치](#install) → [5분 데모 체험](#demo) → [첫 실행](#first) → [큐 작성](#queue) → [실행](#resume) 순서로 진행하세요.
 
-[화면 읽기](#dashboard) · [사이트 설정](#sites) · [자격 증명](#credentials) · [MCP](#mcp) · [결과 해석](#ledger) · [FAQ](#faq) · [보안](#security) · [이슈 양식](#issue)
+[화면 읽기](#dashboard) · [사이트 설정](#sites) · [자격 증명](#credentials) · [MCP](#mcp) · [결과 해석](#ledger) · [FAQ](#faq) · [보안](#security) · [Skydive 브리지](#skydive) · [이슈 양식](#issue)
 
 ## 0. 한눈에 보는 동작
 
@@ -539,6 +539,29 @@ python -c "import pymupdf; print(pymupdf.__file__)"
 - 사이트 주소나 셀렉터를 변경한 뒤에는 공식 로그인 화면과 제출 대상을 확인합니다. 원격 인증 화면을 촬영하거나 다른 사람에게 인증 코드를 맡기지 마세요.
 
 > 스크린샷 자리 · `SCREENSHOTS/security.png` — 가상 폴더 이름으로 표시한 동기화 제외 범위
+
+<a id="skydive"></a>
+
+## 12.5 Skydive 브리지 — 원장 1행 규칙 [트랙2]
+
+Skydive(자동화 작업)가 이 작업 폴더의 영역에서 어떤 일을 끝냈을 때, 그 결과를
+`state/site_ledger.jsonl`에 **한 행**으로 남긴다. 이 행은 사람이 나중에
+「반복 가치가 있는가」를 판단해 레시피(`recipes.yaml`)로 승격할지 고르는
+근거 목록이 된다. 승격은 사람의 몫이고, 원장 행 자체는 증거일 뿐이다.
+
+```json
+{"time": "<ISO 8601>", "site": "<앱·사이트 식별자>", "operation": "skydive",
+ "ladder": "BRIDGE", "status": "<COMPLETED|FAILED|…>", "reason": "<한 줄 요약>",
+ "actor": "SKYDIVE", "task": "<작업 식별자>"}
+```
+
+- `actor: "SKYDIVE"`는 이 브리지 전용이다 — RECIPE(러너)·DT-1(재로그인)·
+  세션 점검 행과 절대 섞지 않는다. 행 수 추적도 이 actor 기준으로만 한다.
+- Skydive 작업은 이 행 한 줄 외에 원장에 쓰지 않는다. 상세 기록은 Skydive
+  자신의 로그 영역에 두고, 원장은 「무엇이 끝났나」의 대장으로만 쓴다.
+- 같은 작업을 반복할 가치가 보이면: ① 화면 정보 확인 → ② 레시피 초안 작성
+  (permission·wait_marker 확정) → ③ `recipe_runner.py` 실측 → ④ 승격.
+  마커 없는 작업은 자기 보고만으로 성공을 주장할 수 없으므로 승격 금지.
 
 <a id="issue"></a>
 

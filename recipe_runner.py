@@ -1,0 +1,243 @@
+"""레시피 계층 러너 v0 — [트랙2] Clone 손-정형 완성.
+
+recipes.yaml의 레시피 1건을 실행한다. 설계 규약(recipes.yaml 머리 주석):
+  · 성공 판정은 wait_marker로만 한다(자기 보고 금지).
+  · 결과마다 site_ledger 행 1건 — actor="RECIPE", recipe_id 포함.
+  · C2-3 레시피는 실행 전 승인 단추(사람 확인)가 필요함을 결과에 표시하고,
+    approval 미확인이면 실행하지 않는다(REPORT_ONLY).
+  · 락: 같은 app·사이트의 세션 락과 공유(app이 ur-work 사이트 키면
+    urdesk-locks의 slot/battery 락 규약을 따르고, 그 외는 recipe-<app> 락)
+    — 같은 앱·사이트 동시 실행 금지(작업 대장).
+  · DENIED·RATE_LIMIT(차단 우선 상속): 기록 후 전체 정지.
+  · B형은 로그인 단계가 없고 preflight(세션 사전 점검) 실패 시
+    HUMAN_REQUIRED 종착 — 자동 재로그인 시도 안 함(claude.ai 탐침 판정).
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import yaml
+
+from ur import sitefiles as files
+
+RECIPES_FILE = files.ROOT / "recipes.yaml"
+OUT_DIR = files.ROOT / "out" / "recipes"
+ACTOR = "RECIPE"
+ID_RE = re.compile(r"[a-z][a-z0-9_.]{0,62}")
+MAX_WAIT = 30
+ACTIONS = ("goto", "click", "fill", "key", "wait", "exec_local")
+DENY_PATTERNS = ("denied", "rate_limit", "access_denied")
+BLOCK_TEXTS = ("Access denied", "blocked", "unusual traffic", "비정상 접근")
+
+
+class RecipeError(RuntimeError):
+    pass
+
+
+def load_recipes():
+    doc = yaml.safe_load(RECIPES_FILE.read_text(encoding="utf-8"))
+    entries = doc.get("recipes") or {}
+    validated = {}
+    for rid, spec in entries.items():
+        validated[rid] = validate(rid, spec)
+    return validated
+
+
+def validate(rid, spec):
+    if not ID_RE.fullmatch(rid):
+        raise RecipeError(f"recipe_id 형식 위반: {rid}")
+    spec = dict(spec)
+    if not str(spec.get("app", "")).strip():
+        raise RecipeError(f"{rid}: app 필수")
+    if spec.get("permission") not in ("C2-2", "C2-3"):
+        raise RecipeError(f"{rid}: permission은 C2-2·C2-3 중 하나")
+    if spec.get("type") not in ("A형", "B형"):
+        raise RecipeError(f"{rid}: type은 A형·B형 중 하나")
+    marker = spec.get("wait_marker") or {}
+    if marker.get("kind") not in ("text", "file", "selector") or not str(marker.get("value", "")).strip():
+        raise RecipeError(f"{rid}: wait_marker(kind text|file|selector + value) 필수 — 자기 보고 차단")
+    on_fail = spec.get("on_fail") or {}
+    if on_fail.get("action") != "stop" or not on_fail.get("record", True):
+        raise RecipeError(f"{rid}: on_fail은 기록 후 정지(stop+record)만 허용")
+    steps = spec.get("steps") or []
+    if spec["type"] == "B형":
+        for step in steps:
+            if step.get("action") in ("fill", "click") and step.get("purpose") == "login":
+                raise RecipeError(f"{rid}: B형에 로그인 단계를 둘 수 없다")
+    for step in steps:
+        if step.get("action") not in ACTIONS:
+            raise RecipeError(f"{rid}: 미지원 action {step.get('action')!r}")
+        if step.get("action") == "wait":
+            wait = step.get("seconds", 0)
+            if not 0 < wait <= MAX_WAIT:
+                raise RecipeError(f"{rid}: wait seconds는 1~{MAX_WAIT}")
+    return spec
+
+
+def ledger(recipe_id, app, status, reason, **extra):
+    entry = files.record(recipe_id, "recipe", "RUNNER", status,
+                         reason=reason, actor=ACTOR, app=app,
+                         recipe_id=recipe_id, **extra)
+    return entry
+
+
+def probe_blocked(app, page_text=None):
+    """차단 우선 상속 — 화면·응답 텍스트에서 DENIED·RATE_LIMIT 징후를 읽는다."""
+    haystack = (page_text or "").lower()
+    return any(word in haystack for word in DENY_PATTERNS)
+
+
+def preflight(spec, app):
+    """B형 세션 사전 점검. (가용, 이유) 반환 — 세션 죽으면 HUMAN_REQUIRED."""
+    try:
+        sites = files.sites()
+    except Exception:
+        sites = {}
+    if app in sites:
+        last = files.sessions().get(app, {})
+        status = last.get("status")
+        if status == "LOGGED_IN":
+            return True, "sessions.json: LOGGED_IN"
+        if status in ("LOGIN_NEEDED", "UNCONFIRMED", None):
+            return False, f"{status or 'NO_RECORD'} 세션 — 사람 로그인 필요"
+        return False, f"{status}/{last.get('reason')} 세션 상태"
+    return True, "non-site app — 마커 관찰로 대체 판정"
+
+
+def acquire_lock(app, timeout=15):
+    """같은 앱·사이트 동시 실행 금지 — 작업 대장(락)."""
+    lock_name = f"recipe-{app.replace('.', '_')}"
+    return files.locked(lock_name, timeout)
+
+
+def wait_for_marker(spec, run_dir, page_texts=()):
+    marker = spec["wait_marker"]
+    kind, value = marker["kind"], marker["value"]
+    if kind == "file":
+        target = (Path(value) if Path(value).is_absolute() else run_dir / value)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if target.is_file() and target.stat().st_size > 0:
+                return True, str(target)
+            time.sleep(.2)
+        return False, f"마커 파일 부재: {target}"
+    if kind == "text":
+        texts = list(page_texts) + [""]
+        deadline = time.monotonic() + 10
+        joined = "\n".join(texts)
+        while time.monotonic() < deadline:
+            if any(re.search(value, text or "", re.M) for text in texts):
+                return True, value
+            time.sleep(.2)
+        return bool(joined.strip()) and False or False, f"본문에서 마커 미발견: {value}"
+    return False, f"kind={kind} 판정기 미구현(v0는 file·text만)"
+
+
+def run_steps(spec, run_dir):
+    """steps 실행 — v0는 exec_local·wait만(브라우저 액션은 레시피 실측 칸에서 확장)."""
+    texts = []
+    for step in spec.get("steps", []):
+        action = step["action"]
+        if action == "exec_local":
+            command = step.get("command", "")
+            path = (files.ROOT / command)
+            if ".." in command or not path.resolve().is_relative_to(files.ROOT):
+                return False, f"exec_local은 이 작업 폴더 안의 스크립트만: {command}"
+            if not path.is_file():
+                return False, f"스크립트 부재: {command}"
+            try:
+                completed = subprocess.run(
+                    [sys.executable, "-B", str(path), str(run_dir)],
+                    capture_output=True, text=True, timeout=60, cwd=str(files.ROOT))
+            except subprocess.TimeoutExpired:
+                return False, f"스크립트 시간 초과: {command}"
+            if completed.returncode != 0:
+                return False, f"스크립트 실패 rc={completed.returncode}: {command}"
+            texts.append(completed.stdout or "")
+        elif action == "wait":
+            time.sleep(step.get("seconds", 1))
+        else:
+            return False, f"v0 미지원 action 실행 불가: {action}"
+    return True, texts
+
+
+def run(recipe_id, approve=False, stop=None):
+    recipes = load_recipes()
+    spec = recipes.get(recipe_id)
+    if not spec:
+        return {"executed": False, "category": "REPORT_ONLY", "recipe_id": recipe_id,
+                "report": "레시피 미등록 — recipes.yaml에 정의 필요. 실행하지 않았다."}
+    app = spec["app"]
+    approved_needed = spec["permission"] == "C2-3"
+    if approved_needed and not approve:
+        return {"executed": False, "category": "REPORT_ONLY", "recipe_id": recipe_id,
+                "report": "C2-3 레시피 — 실행 전 사람 승인 단추 필요. approve=true로 호출할 것.",
+                "requires_approval": True}
+    stop = stop or threading.Event()
+    if spec["type"] == "B형":
+        ok, why = preflight(spec, app)
+        if not ok:
+            ledger(recipe_id, app, "HUMAN_REQUIRED", why)
+            return {"executed": False, "category": "HUMAN_REQUIRED", "recipe_id": recipe_id,
+                    "report": why}
+    run_stamp = time.strftime("%Y%m%d_%H%M%S")
+    run_dir = OUT_DIR / f"{recipe_id.replace('.', '_')}_{run_stamp}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with acquire_lock(app):
+            ledger(recipe_id, app, "STARTED", "runner_v0")
+            ok, payload = run_steps(spec, run_dir)
+            if not ok:
+                entry = ledger(recipe_id, app, "STEP_FAILED", str(payload)[:200])
+                return {"executed": True, "recipe_id": recipe_id, "status": "STEP_FAILED",
+                        "reason": str(payload)[:200], "row_time": entry["time"]}
+            if probe_blocked(app, " ".join(payload if isinstance(payload, list) else [])):
+                entry = ledger(recipe_id, app, "DENIED", "차단 징후 관찰 — 기록 후 정지")
+                return {"executed": True, "recipe_id": recipe_id, "status": "DENIED",
+                        "reason": "차단 징후 — on_fail 상속 정지", "row_time": entry["time"], "denied": True}
+            if stop.is_set():
+                entry = ledger(recipe_id, app, "CANCELLED", "stop 요청")
+                return {"executed": True, "recipe_id": recipe_id, "status": "CANCELLED",
+                        "reason": "stop", "row_time": entry["time"]}
+            texts = payload if isinstance(payload, list) else []
+            marker_ok, marker_evidence = wait_for_marker(spec, run_dir, texts)
+            if marker_ok:
+                entry = ledger(recipe_id, app, "COMPLETED", f"마커 확인: {marker_evidence}")
+                return {"executed": True, "recipe_id": recipe_id, "status": "COMPLETED",
+                        "reason": f"마커 확인({spec['wait_marker']['kind']}): {marker_evidence}",
+                        "row_time": entry["time"], "run_dir": str(run_dir)}
+            entry = ledger(recipe_id, app, "MARKER_MISSING", f"{marker_evidence}"[:200])
+            result = {"executed": True, "recipe_id": recipe_id, "status": "MARKER_MISSING",
+                      "reason": marker_evidence, "row_time": entry["time"]}
+            if spec["on_fail"].get("record", True):
+                result["stopped_after_record"] = True  # 기록 후 정지
+            return result
+    except TimeoutError:
+        return {"executed": False, "category": "LOCK_BUSY", "recipe_id": recipe_id,
+                "report": f"{app} 락 점유 중 — 같은 앱·사이트 동시 실행 금지 규약"}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="레시피 계층 러너 v0")
+    parser.add_argument("recipe_id", nargs="?", default=None)
+    parser.add_argument("--approve", action="store_true",
+                        help="C2-3 레시피의 사람 승인 단추 확인 전달")
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args(argv)
+    if args.list or not args.recipe_id:
+        for rid, spec in load_recipes().items():
+            print(f"{rid:24s} {spec['permission']} {spec['type']} app={spec['app']} "
+                  f"marker={spec['wait_marker']['kind']}:{spec['wait_marker']['value'][:20]}")
+        return 0
+    result = run(args.recipe_id, approve=args.approve)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("executed") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
